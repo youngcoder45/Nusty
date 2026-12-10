@@ -1,6 +1,6 @@
 [package]
 name = "notes-rs"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 description = "A fast, local-first, block-based Notion-like note-taking app built in Rust with egui/eframe"
 
