@@ -1,0 +1,184 @@
+use std::fs;
+use std::path::Path;
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow,
+    Stroke, TextStyle, Visuals,
+};
+
+#[derive(Clone, Copy)]
+pub struct MacPalette {
+    pub sidebar_bg: Color32,
+    pub canvas_bg: Color32,
+    pub surface_bg: Color32,
+    pub hover_bg: Color32,
+    pub pill_selected_bg: Color32,
+    pub hairline: Color32,
+    pub accent: Color32,
+    pub text_primary: Color32,
+    pub text_secondary: Color32,
+    pub code_bg: Color32,
+}
+
+impl MacPalette {
+    pub fn for_mode(dark: bool) -> Self {
+        if dark {
+            Self {
+                sidebar_bg: Color32::from_rgb(30, 30, 34),
+                canvas_bg: Color32::from_rgb(22, 22, 24),
+                surface_bg: Color32::from_rgb(38, 38, 43),
+                hover_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
+                pill_selected_bg: Color32::from_rgba_unmultiplied(10, 132, 255, 42),
+                hairline: Color32::from_rgb(36, 36, 40),
+                accent: Color32::from_rgb(10, 132, 255),
+                text_primary: Color32::from_rgb(242, 242, 247),
+                text_secondary: Color32::from_rgb(142, 142, 147),
+                code_bg: Color32::from_rgb(17, 17, 20),
+            }
+        } else {
+            Self {
+                sidebar_bg: Color32::from_rgb(242, 242, 247),
+                canvas_bg: Color32::from_rgb(255, 255, 255),
+                surface_bg: Color32::from_rgb(248, 248, 250),
+                hover_bg: Color32::from_rgba_unmultiplied(0, 0, 0, 12),
+                pill_selected_bg: Color32::from_rgba_unmultiplied(0, 122, 255, 28),
+                hairline: Color32::from_rgb(232, 232, 237),
+                accent: Color32::from_rgb(0, 122, 255),
+                text_primary: Color32::from_rgb(28, 28, 30),
+                text_secondary: Color32::from_rgb(110, 110, 115),
+                code_bg: Color32::from_rgb(245, 245, 248),
+            }
+        }
+    }
+}
+
+pub fn load_macos_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+
+    let sans_candidates = [
+        "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf",
+        "/usr/share/fonts/abattis-cantarell-fonts/Cantarell-Regular.otf",
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+    ];
+    for path in sans_candidates {
+        if Path::new(path).exists()
+            && let Ok(bytes) = fs::read(path)
+        {
+            fonts
+                .font_data
+                .insert("mac_sans".to_owned(), FontData::from_owned(bytes).into());
+            if let Some(fam) = fonts.families.get_mut(&FontFamily::Proportional) {
+                fam.insert(0, "mac_sans".to_owned());
+            }
+            break;
+        }
+    }
+
+    let mono_candidates = [
+        "/usr/share/fonts/adwaita-mono-fonts/AdwaitaMono-Regular.ttf",
+        "/usr/share/fonts/google-noto/NotoSansMono-Regular.ttf",
+    ];
+    for path in mono_candidates {
+        if Path::new(path).exists()
+            && let Ok(bytes) = fs::read(path)
+        {
+            fonts
+                .font_data
+                .insert("mac_mono".to_owned(), FontData::from_owned(bytes).into());
+            if let Some(fam) = fonts.families.get_mut(&FontFamily::Monospace) {
+                fam.insert(0, "mac_mono".to_owned());
+            }
+            break;
+        }
+    }
+
+    ctx.set_fonts(fonts);
+}
+
+pub fn apply_macos_theme(ctx: &egui::Context, dark: bool) {
+    let pal = MacPalette::for_mode(dark);
+    let mut visuals = if dark { Visuals::dark() } else { Visuals::light() };
+
+    visuals.panel_fill = pal.canvas_bg;
+    visuals.window_fill = pal.surface_bg;
+    visuals.extreme_bg_color = pal.code_bg;
+    visuals.faint_bg_color = pal.surface_bg;
+
+    visuals.window_corner_radius = CornerRadius::same(14);
+    visuals.menu_corner_radius = CornerRadius::same(11);
+    visuals.window_stroke = Stroke::new(1.0_f32, pal.hairline);
+    visuals.window_shadow = Shadow {
+        offset: [0, 10],
+        blur: 28,
+        spread: 0,
+        color: Color32::from_rgba_unmultiplied(0, 0, 0, if dark { 120 } else { 36 }),
+    };
+
+    visuals.selection.bg_fill = pal.pill_selected_bg;
+    visuals.selection.stroke = Stroke::new(1.0_f32, pal.accent);
+
+    // Smooth, rounded macOS-style widgets
+    visuals.widgets.noninteractive.bg_fill = pal.surface_bg;
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, pal.hairline);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(9);
+
+    visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+    visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.hairline);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(9);
+
+    visuals.widgets.hovered.bg_fill = pal.hover_bg;
+    visuals.widgets.hovered.weak_bg_fill = pal.hover_bg;
+    visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(9);
+
+    visuals.widgets.active.bg_fill = pal.pill_selected_bg;
+    visuals.widgets.active.weak_bg_fill = pal.pill_selected_bg;
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.accent.gamma_multiply(0.6));
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
+    visuals.widgets.active.corner_radius = CornerRadius::same(9);
+
+    visuals.widgets.open.bg_fill = pal.hover_bg;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, pal.hairline);
+    visuals.widgets.open.corner_radius = CornerRadius::same(9);
+
+    ctx.set_visuals(visuals);
+
+    // Enable smooth anti-aliased tessellation feathering for curved edges
+    ctx.tessellation_options_mut(|opts| {
+        opts.feathering = true;
+        opts.feathering_size_in_pixels = 1.25;
+    });
+
+    let mut style = (*ctx.style()).clone();
+    style.text_styles.insert(
+        TextStyle::Heading,
+        FontId::new(22.0, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Body,
+        FontId::new(14.5, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Button,
+        FontId::new(13.5, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Small,
+        FontId::new(12.0, FontFamily::Proportional),
+    );
+    style.text_styles.insert(
+        TextStyle::Monospace,
+        FontId::new(13.5, FontFamily::Monospace),
+    );
+
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.5);
+    style.spacing.window_margin = Margin::same(16);
+    style.spacing.menu_margin = Margin::same(8);
+    style.spacing.indent = 16.0;
+    ctx.set_style(style);
+}
