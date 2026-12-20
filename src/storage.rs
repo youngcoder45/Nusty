@@ -20,9 +20,10 @@ pub fn load_or_seed(path: &Path) -> Result<(Workspace, bool), String> {
         return Ok((ws, true));
     }
 
-    let raw = fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    let ws: Workspace =
-        serde_json::from_str(&raw).map_err(|e| format!("Failed to parse {}: {e}", path.display()))?;
+    let raw =
+        fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
+    let ws: Workspace = serde_json::from_str(&raw)
+        .map_err(|e| format!("Failed to parse {}: {e}", path.display()))?;
     Ok((ws, false))
 }
 
@@ -54,7 +55,13 @@ pub fn export_page_markdown(page: &Page) -> Result<PathBuf, String> {
     let safe_name: String = page
         .title
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let filename = if safe_name.is_empty() {
         "untitled.md".to_string()

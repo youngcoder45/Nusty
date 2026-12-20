@@ -97,7 +97,11 @@ pub fn load_macos_fonts(ctx: &egui::Context) {
 
 pub fn apply_macos_theme(ctx: &egui::Context, dark: bool) {
     let pal = MacPalette::for_mode(dark);
-    let mut visuals = if dark { Visuals::dark() } else { Visuals::light() };
+    let mut visuals = if dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
 
     visuals.panel_fill = pal.canvas_bg;
     visuals.window_fill = pal.surface_bg;
@@ -158,10 +162,9 @@ pub fn apply_macos_theme(ctx: &egui::Context, dark: bool) {
         TextStyle::Heading,
         FontId::new(22.0, FontFamily::Proportional),
     );
-    style.text_styles.insert(
-        TextStyle::Body,
-        FontId::new(14.5, FontFamily::Proportional),
-    );
+    style
+        .text_styles
+        .insert(TextStyle::Body, FontId::new(14.5, FontFamily::Proportional));
     style.text_styles.insert(
         TextStyle::Button,
         FontId::new(13.5, FontFamily::Proportional),

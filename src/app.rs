@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::model::{Block, BlockKind, Page, Workspace};
 use crate::storage;
-use crate::style::{apply_macos_theme, load_macos_fonts, MacPalette};
+use crate::style::{MacPalette, apply_macos_theme, load_macos_fonts};
 
 const PAGE_ICONS: [(&str, &str); 12] = [
     ("📄", "Document"),
@@ -220,11 +220,14 @@ impl NotesApp {
             self.toggle_sidebar();
         }
 
-        let toggle_dark = ctx
-            .input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::D))
-            || ctx.input_mut(|i| {
-                i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::D)
-            });
+        let toggle_dark = ctx.input_mut(|i| {
+            i.consume_key(
+                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                egui::Key::D,
+            )
+        }) || ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::D)
+        });
         if toggle_dark {
             self.toggle_theme(ctx);
         }
@@ -253,9 +256,20 @@ impl NotesApp {
                         };
                         if mac_icon_button(ui, self.sidebar_open, sb_tip, pal, |painter, r, col| {
                             let s = Stroke::new(1.4_f32, col);
-                            painter.rect_stroke(r, CornerRadius::same(3), s, egui::StrokeKind::Inside);
+                            painter.rect_stroke(
+                                r,
+                                CornerRadius::same(3),
+                                s,
+                                egui::StrokeKind::Inside,
+                            );
                             let x = r.left() + r.width() * 0.35;
-                            painter.line_segment([egui::pos2(x, r.top() + 1.0), egui::pos2(x, r.bottom() - 1.0)], s);
+                            painter.line_segment(
+                                [
+                                    egui::pos2(x, r.top() + 1.0),
+                                    egui::pos2(x, r.bottom() - 1.0),
+                                ],
+                                s,
+                            );
                         })
                         .clicked()
                         {
@@ -285,7 +299,10 @@ impl NotesApp {
                             if i > 0 {
                                 ui.label(RichText::new("›").color(pal.text_secondary));
                             }
-                            if ui.selectable_label(*pid == self.active_page_id, label).clicked() {
+                            if ui
+                                .selectable_label(*pid == self.active_page_id, label)
+                                .clicked()
+                            {
                                 self.select_page(*pid);
                             }
                         }
@@ -354,25 +371,75 @@ impl NotesApp {
                             // Tray
                             let y_bot = r.bottom() - 1.5;
                             let y_mid = r.center().y + 1.5;
-                            painter.line_segment([egui::pos2(r.left() + 1.5, y_mid), egui::pos2(r.left() + 1.5, y_bot)], s);
-                            painter.line_segment([egui::pos2(r.left() + 1.5, y_bot), egui::pos2(r.right() - 1.5, y_bot)], s);
-                            painter.line_segment([egui::pos2(r.right() - 1.5, y_bot), egui::pos2(r.right() - 1.5, y_mid)], s);
+                            painter.line_segment(
+                                [
+                                    egui::pos2(r.left() + 1.5, y_mid),
+                                    egui::pos2(r.left() + 1.5, y_bot),
+                                ],
+                                s,
+                            );
+                            painter.line_segment(
+                                [
+                                    egui::pos2(r.left() + 1.5, y_bot),
+                                    egui::pos2(r.right() - 1.5, y_bot),
+                                ],
+                                s,
+                            );
+                            painter.line_segment(
+                                [
+                                    egui::pos2(r.right() - 1.5, y_bot),
+                                    egui::pos2(r.right() - 1.5, y_mid),
+                                ],
+                                s,
+                            );
                             // Upward arrow
-                            painter.line_segment([egui::pos2(cx, r.top() + 1.5), egui::pos2(cx, y_bot - 3.0)], s);
-                            painter.line_segment([egui::pos2(cx - 3.2, r.top() + 4.7), egui::pos2(cx, r.top() + 1.5)], s);
-                            painter.line_segment([egui::pos2(cx + 3.2, r.top() + 4.7), egui::pos2(cx, r.top() + 1.5)], s);
+                            painter.line_segment(
+                                [egui::pos2(cx, r.top() + 1.5), egui::pos2(cx, y_bot - 3.0)],
+                                s,
+                            );
+                            painter.line_segment(
+                                [
+                                    egui::pos2(cx - 3.2, r.top() + 4.7),
+                                    egui::pos2(cx, r.top() + 1.5),
+                                ],
+                                s,
+                            );
+                            painter.line_segment(
+                                [
+                                    egui::pos2(cx + 3.2, r.top() + 4.7),
+                                    egui::pos2(cx, r.top() + 1.5),
+                                ],
+                                s,
+                            );
                         })
                         .clicked()
                         {
                             self.export_active_page();
                         }
 
-                        if mac_icon_button(ui, self.split_view, "Split View", pal, |painter, r, col| {
-                            let s = Stroke::new(1.4_f32, col);
-                            painter.rect_stroke(r, CornerRadius::same(3), s, egui::StrokeKind::Inside);
-                            let cx = r.center().x;
-                            painter.line_segment([egui::pos2(cx, r.top() + 1.0), egui::pos2(cx, r.bottom() - 1.0)], s);
-                        })
+                        if mac_icon_button(
+                            ui,
+                            self.split_view,
+                            "Split View",
+                            pal,
+                            |painter, r, col| {
+                                let s = Stroke::new(1.4_f32, col);
+                                painter.rect_stroke(
+                                    r,
+                                    CornerRadius::same(3),
+                                    s,
+                                    egui::StrokeKind::Inside,
+                                );
+                                let cx = r.center().x;
+                                painter.line_segment(
+                                    [
+                                        egui::pos2(cx, r.top() + 1.0),
+                                        egui::pos2(cx, r.bottom() - 1.0),
+                                    ],
+                                    s,
+                                );
+                            },
+                        )
                         .clicked()
                         {
                             self.split_view = !self.split_view;
@@ -414,7 +481,12 @@ impl NotesApp {
             .show(ctx, |ui| {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Nusty").size(16.0).strong().color(pal.text_primary));
+                    ui.label(
+                        RichText::new("Nusty")
+                            .size(16.0)
+                            .strong()
+                            .color(pal.text_primary),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button(RichText::new("+").size(16.0).strong())
@@ -448,66 +520,39 @@ impl NotesApp {
                 let mut delete_req: Option<Uuid> = None;
                 let mut duplicate_req: Option<Uuid> = None;
 
-                ScrollArea::vertical().id_salt("sidebar_scroll").show(ui, |ui| {
-                    if !query.is_empty() {
-                        ui.label(RichText::new("MATCHES").small().strong().weak());
-                        let matches: Vec<(Uuid, String, String, Option<String>)> = self
-                            .ws
-                            .pages
-                            .iter()
-                            .filter(|p| {
-                                p.title.to_lowercase().contains(&query)
-                                    || p.tags.iter().any(|t| t.to_lowercase().contains(&query))
-                                    || p.blocks
-                                        .iter()
-                                        .any(|b| b.content.to_lowercase().contains(&query))
-                            })
-                            .map(|p| {
-                                (
-                                    p.id,
-                                    p.icon.clone(),
-                                    p.title.clone(),
-                                    p.search_snippet(&query),
-                                )
-                            })
-                            .collect();
-                        if matches.is_empty() {
-                            ui.label(
-                                RichText::new("No pages match. Try a different word.")
-                                    .small()
-                                    .weak(),
-                            );
-                        }
-                        for (id, icon, title, snippet) in matches {
-                            if ui
-                                .selectable_label(
-                                    self.active_page_id == id,
-                                    format!("{icon} {title}"),
-                                )
-                                .clicked()
-                            {
-                                select_req = Some(id);
-                            }
-                            if let Some(snippet) = snippet {
+                ScrollArea::vertical()
+                    .id_salt("sidebar_scroll")
+                    .show(ui, |ui| {
+                        if !query.is_empty() {
+                            ui.label(RichText::new("MATCHES").small().strong().weak());
+                            let matches: Vec<(Uuid, String, String, Option<String>)> = self
+                                .ws
+                                .pages
+                                .iter()
+                                .filter(|p| {
+                                    p.title.to_lowercase().contains(&query)
+                                        || p.tags.iter().any(|t| t.to_lowercase().contains(&query))
+                                        || p.blocks
+                                            .iter()
+                                            .any(|b| b.content.to_lowercase().contains(&query))
+                                })
+                                .map(|p| {
+                                    (
+                                        p.id,
+                                        p.icon.clone(),
+                                        p.title.clone(),
+                                        p.search_snippet(&query),
+                                    )
+                                })
+                                .collect();
+                            if matches.is_empty() {
                                 ui.label(
-                                    RichText::new(format!("    {snippet}"))
+                                    RichText::new("No pages match. Try a different word.")
                                         .small()
-                                        .color(pal.text_secondary),
+                                        .weak(),
                                 );
                             }
-                        }
-                    } else {
-                        let favs: Vec<(Uuid, String, String)> = self
-                            .ws
-                            .pages
-                            .iter()
-                            .filter(|p| p.favorite)
-                            .map(|p| (p.id, p.icon.clone(), p.title.clone()))
-                            .collect();
-
-                        if !favs.is_empty() {
-                            ui.label(RichText::new("FAVORITES").small().strong().weak());
-                            for (id, icon, title) in favs {
+                            for (id, icon, title, snippet) in matches {
                                 if ui
                                     .selectable_label(
                                         self.active_page_id == id,
@@ -517,22 +562,51 @@ impl NotesApp {
                                 {
                                     select_req = Some(id);
                                 }
+                                if let Some(snippet) = snippet {
+                                    ui.label(
+                                        RichText::new(format!("    {snippet}"))
+                                            .small()
+                                            .color(pal.text_secondary),
+                                    );
+                                }
                             }
-                            ui.add_space(10.0);
-                        }
+                        } else {
+                            let favs: Vec<(Uuid, String, String)> = self
+                                .ws
+                                .pages
+                                .iter()
+                                .filter(|p| p.favorite)
+                                .map(|p| (p.id, p.icon.clone(), p.title.clone()))
+                                .collect();
 
-                        ui.label(RichText::new("WORKSPACE").small().strong().weak());
-                        self.render_page_tree(
-                            ui,
-                            None,
-                            0,
-                            &mut select_req,
-                            &mut add_child_req,
-                            &mut delete_req,
-                            &mut duplicate_req,
-                        );
-                    }
-                });
+                            if !favs.is_empty() {
+                                ui.label(RichText::new("FAVORITES").small().strong().weak());
+                                for (id, icon, title) in favs {
+                                    if ui
+                                        .selectable_label(
+                                            self.active_page_id == id,
+                                            format!("{icon} {title}"),
+                                        )
+                                        .clicked()
+                                    {
+                                        select_req = Some(id);
+                                    }
+                                }
+                                ui.add_space(10.0);
+                            }
+
+                            ui.label(RichText::new("WORKSPACE").small().strong().weak());
+                            self.render_page_tree(
+                                ui,
+                                None,
+                                0,
+                                &mut select_req,
+                                &mut add_child_req,
+                                &mut delete_req,
+                                &mut duplicate_req,
+                            );
+                        }
+                    });
 
                 if let Some(id) = select_req {
                     self.select_page(id);
@@ -600,10 +674,7 @@ impl NotesApp {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.ws.pages.len() > 1
-                        && ui
-                            .small_button("×")
-                            .on_hover_text("Delete page")
-                            .clicked()
+                        && ui.small_button("×").on_hover_text("Delete page").clicked()
                     {
                         *delete_req = Some(id);
                     }
@@ -614,11 +685,7 @@ impl NotesApp {
                     {
                         *duplicate_req = Some(id);
                     }
-                    if ui
-                        .small_button("+")
-                        .on_hover_text("Add sub-page")
-                        .clicked()
-                    {
+                    if ui.small_button("+").on_hover_text("Add sub-page").clicked() {
                         *add_child_req = Some(id);
                     }
                 });
@@ -1301,7 +1368,9 @@ impl NotesApp {
                         BlockAction::MoveDown(idx) if idx + 1 < page.blocks.len() => {
                             page.blocks.swap(idx, idx + 1);
                         }
-                        BlockAction::Delete(idx) if page.blocks.len() > 1 && idx < page.blocks.len() => {
+                        BlockAction::Delete(idx)
+                            if page.blocks.len() > 1 && idx < page.blocks.len() =>
+                        {
                             page.blocks.remove(idx);
                         }
                         BlockAction::Convert(idx, kind, content) if idx < page.blocks.len() => {
@@ -1373,14 +1442,7 @@ impl NotesApp {
                                 .iter()
                                 .any(|b| b.content.to_lowercase().contains(&q))
                     })
-                    .map(|p| {
-                        (
-                            p.id,
-                            p.icon.clone(),
-                            p.title.clone(),
-                            p.search_snippet(&q),
-                        )
-                    })
+                    .map(|p| (p.id, p.icon.clone(), p.title.clone(), p.search_snippet(&q)))
                     .collect();
 
                 if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -1456,7 +1518,9 @@ fn mac_drag_handle(ui: &mut egui::Ui, pal: MacPalette, is_dragging: bool) -> egu
     } else {
         egui::CursorIcon::Grab
     };
-    response.on_hover_cursor(cursor).on_hover_text("Drag to reorder")
+    response
+        .on_hover_cursor(cursor)
+        .on_hover_text("Drag to reorder")
 }
 
 fn mac_icon_button(

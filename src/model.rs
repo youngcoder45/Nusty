@@ -290,7 +290,9 @@ impl Workspace {
 
     pub fn find_by_title(&self, title: &str) -> Option<&Page> {
         let target = title.trim().to_lowercase();
-        self.pages.iter().find(|p| p.title.trim().to_lowercase() == target)
+        self.pages
+            .iter()
+            .find(|p| p.title.trim().to_lowercase() == target)
     }
 
     pub fn backlinks_for(&self, page_id: Uuid) -> Vec<(Uuid, String)> {
@@ -357,7 +359,10 @@ impl Workspace {
                 t
             },
             {
-                let mut tog = Block::new(BlockKind::Toggle, "Click to expand hidden architecture notes");
+                let mut tog = Block::new(
+                    BlockKind::Toggle,
+                    "Click to expand hidden architecture notes",
+                );
                 tog.extra = "Each page is a tree of typed blocks serialized to JSON, with one-click Markdown export.".into();
                 tog
             },
@@ -391,14 +396,20 @@ impl Workspace {
         scratch.icon = "📝".into();
         scratch.tags = vec!["daily".into()];
         scratch.blocks = vec![
-            Block::new(BlockKind::Quote, "Simplicity is prerequisite for reliability. — Edsger W. Dijkstra"),
+            Block::new(
+                BlockKind::Quote,
+                "Simplicity is prerequisite for reliability. — Edsger W. Dijkstra",
+            ),
             Block::new(
                 BlockKind::Paragraph,
                 "Drafting ideas for [[Project Roadmap]] and reviewing [[Welcome to Nusty]].",
             ),
             Block::new(BlockKind::NumberedList, "Capture raw thoughts quickly"),
             Block::new(BlockKind::NumberedList, "Organize into nested sub-pages"),
-            Block::new(BlockKind::NumberedList, "Export to Markdown whenever needed"),
+            Block::new(
+                BlockKind::NumberedList,
+                "Export to Markdown whenever needed",
+            ),
         ];
 
         Self {
@@ -429,7 +440,11 @@ mod tests {
         assert_ne!(copy.id, original.id);
         assert_eq!(copy.title, format!("{} copy", original.title));
         assert_eq!(copy.blocks.len(), original.blocks.len());
-        assert!(copy.blocks.iter().all(|b| original.blocks.iter().all(|o| o.id != b.id)));
+        assert!(
+            copy.blocks
+                .iter()
+                .all(|b| original.blocks.iter().all(|o| o.id != b.id))
+        );
     }
 
     #[test]
