@@ -641,15 +641,16 @@ impl NotesApp {
             .map(|p| (p.id, p.icon.clone(), p.title.clone()))
             .collect();
 
+        let pal = MacPalette::for_mode(self.dark_mode);
         for (id, icon, title) in children {
             let has_children = self.ws.pages.iter().any(|p| p.parent_id == Some(id));
             let is_collapsed = self.collapsed_tree.contains(&id);
 
             ui.horizontal(|ui| {
-                ui.add_space((depth as f32) * 14.0);
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add_space((depth as f32) * 12.0);
                 if has_children {
-                    let arrow = if is_collapsed { "▸" } else { "▾" };
-                    if ui.small_button(arrow).clicked() {
+                    if mac_tree_toggle(ui, !is_collapsed, pal).clicked() {
                         if is_collapsed {
                             self.collapsed_tree.remove(&id);
                         } else {
@@ -665,30 +666,61 @@ impl NotesApp {
                 } else {
                     format!("{icon} {title}")
                 };
-                if ui
-                    .selectable_label(self.active_page_id == id, display)
+
+                // Keep room for the three action buttons so the title never overlaps them.
+                let title_w = (ui.available_width() - 70.0).max(36.0);
+                let display = fit_row_title(ui, &display, title_w - 12.0);
+                let selected = self.active_page_id == id;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(title_w, 22.0),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if ui.selectable_label(selected, display).clicked() {
+                            *select_req = Some(id);
+                        }
+                    },
+                );
+
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if self.ws.pages.len() > 1
+                    && mac_mini_icon_button(ui, "Delete page", pal, |painter, r, col| {
+                        let s = Stroke::new(1.4_f32, col);
+                        painter.line_segment([r.left_top(), r.right_bottom()], s);
+                        painter.line_segment([r.right_top(), r.left_bottom()], s);
+                    })
                     .clicked()
                 {
-                    *select_req = Some(id);
+                    *delete_req = Some(id);
                 }
-
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.ws.pages.len() > 1
-                        && ui.small_button("×").on_hover_text("Delete page").clicked()
-                    {
-                        *delete_req = Some(id);
-                    }
-                    if ui
-                        .small_button("⧉")
-                        .on_hover_text("Duplicate page")
-                        .clicked()
-                    {
-                        *duplicate_req = Some(id);
-                    }
-                    if ui.small_button("+").on_hover_text("Add sub-page").clicked() {
-                        *add_child_req = Some(id);
-                    }
-                });
+                if mac_mini_icon_button(ui, "Duplicate page", pal, |painter, r, col| {
+                    let s = Stroke::new(1.3_f32, col);
+                    let back = egui::Rect::from_min_size(
+                        r.min,
+                        egui::vec2(r.width() * 0.72, r.height() * 0.72),
+                    );
+                    let front = egui::Rect::from_min_size(
+                        r.min + egui::vec2(r.width() * 0.28, r.height() * 0.28),
+                        egui::vec2(r.width() * 0.72, r.height() * 0.72),
+                    );
+                    painter.rect_stroke(back, CornerRadius::same(2), s, egui::StrokeKind::Inside);
+                    painter.rect_stroke(front, CornerRadius::same(2), s, egui::StrokeKind::Inside);
+                })
+                .clicked()
+                {
+                    *duplicate_req = Some(id);
+                }
+                if mac_mini_icon_button(ui, "Add sub-page", pal, |painter, r, col| {
+                    let s = Stroke::new(1.4_f32, col);
+                    let c = r.center();
+                    painter
+                        .line_segment([egui::pos2(r.left(), c.y), egui::pos2(r.right(), c.y)], s);
+                    painter
+                        .line_segment([egui::pos2(c.x, r.top()), egui::pos2(c.x, r.bottom())], s);
+                })
+                .clicked()
+                {
+                    *add_child_req = Some(id);
+                }
             });
 
             if has_children && !is_collapsed {
@@ -837,28 +869,63 @@ impl NotesApp {
                                     num_idx = 0;
                                 }
 
-                                // Enter adds a block below. Backspace on an empty block removes it.
+                                // Enter adds a block below. Ctrl+Enter keeps list/todo type.
+                                // Backspace on an empty block removes it.
+                                let is_list_like = matches!(
+                                    kind,
+                                    BlockKind::BulletedList
+                                        | BlockKind::NumberedList
+                                        | BlockKind::Todo
+                                );
                                 let handles_enter = !matches!(
                                     kind,
                                     BlockKind::Code | BlockKind::Divider | BlockKind::Toggle
                                 );
-                                if handles_enter && ui.memory(|m| m.has_focus(widget_id)) {
-                                    let enter = ui.input_mut(|i| {
-                                        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                if ui.memory(|m| m.has_focus(widget_id)) {
+                                    let ctrl_enter = ui.input_mut(|i| {
+                                        i.consume_key(egui::Modifiers::COMMAND, egui::Key::Enter)
+                                            || i.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
                                     });
-                                    if enter && kind != BlockKind::Todo && !is_slash {
-                                        actions.push(BlockAction::InsertAfter(
-                                            idx,
-                                            BlockKind::Paragraph,
-                                        ));
-                                    } else if is_empty
-                                        && block_count > 1
-                                        && ui.input_mut(|i| {
-                                            i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace)
-                                        })
-                                    {
-                                        self.focus_block_id = neighbor_id;
-                                        actions.push(BlockAction::Delete(idx));
+                                    if ctrl_enter && !is_slash {
+                                        let next_kind = if is_list_like {
+                                            kind
+                                        } else {
+                                            BlockKind::Paragraph
+                                        };
+                                        actions.push(BlockAction::InsertAfter(idx, next_kind));
+                                    } else if handles_enter && !is_slash {
+                                        let enter = ui.input_mut(|i| {
+                                            i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+                                        });
+                                        if enter {
+                                            if is_list_like {
+                                                if is_empty {
+                                                    actions.push(BlockAction::Convert(
+                                                        idx,
+                                                        BlockKind::Paragraph,
+                                                        String::new(),
+                                                    ));
+                                                } else {
+                                                    actions.push(BlockAction::InsertAfter(idx, kind));
+                                                }
+                                            } else {
+                                                actions.push(BlockAction::InsertAfter(
+                                                    idx,
+                                                    BlockKind::Paragraph,
+                                                ));
+                                            }
+                                        } else if is_empty
+                                            && block_count > 1
+                                            && ui.input_mut(|i| {
+                                                i.consume_key(
+                                                    egui::Modifiers::NONE,
+                                                    egui::Key::Backspace,
+                                                )
+                                            })
+                                        {
+                                            self.focus_block_id = neighbor_id;
+                                            actions.push(BlockAction::Delete(idx));
+                                        }
                                     }
                                 }
 
@@ -1143,16 +1210,19 @@ impl NotesApp {
                                                             }
                                                         });
                                                         ui.separator();
-                                                        if ui
-                                                            .add(
-                                                                egui::TextEdit::multiline(&mut block.content)
-                                                                    .code_editor()
-                                                                    .frame(false)
-                                                                    .desired_rows(3)
-                                                                    .desired_width(width - 32.0),
-                                                            )
-                                                            .changed()
-                                                        {
+                                                        let resp = ui.add(
+                                                            egui::TextEdit::multiline(&mut block.content)
+                                                                .id(egui::Id::new(block.id))
+                                                                .code_editor()
+                                                                .frame(false)
+                                                                .desired_rows(3)
+                                                                .desired_width(width - 32.0),
+                                                        );
+                                                        if should_focus {
+                                                            resp.request_focus();
+                                                            self.focus_block_id = None;
+                                                        }
+                                                        if resp.changed() {
                                                             changed = true;
                                                         }
                                                     });
@@ -1164,15 +1234,18 @@ impl NotesApp {
                                                         block.collapsed = !block.collapsed;
                                                         changed = true;
                                                     }
-                                                    if ui
-                                                        .add(
-                                                            egui::TextEdit::singleline(&mut block.content)
-                                                                .frame(false)
-                                                                .hint_text("Toggle heading...")
-                                                                .desired_width(width - 34.0),
-                                                        )
-                                                        .changed()
-                                                    {
+                                                    let resp = ui.add(
+                                                        egui::TextEdit::singleline(&mut block.content)
+                                                            .id(egui::Id::new(block.id))
+                                                            .frame(false)
+                                                            .hint_text("Toggle heading...")
+                                                            .desired_width(width - 34.0),
+                                                    );
+                                                    if should_focus {
+                                                        resp.request_focus();
+                                                        self.focus_block_id = None;
+                                                    }
+                                                    if resp.changed() {
                                                         changed = true;
                                                     }
                                                 });
@@ -1488,6 +1561,93 @@ impl NotesApp {
             self.cmd_palette_open = false;
         }
     }
+}
+
+fn fit_row_title(ui: &egui::Ui, text: &str, max_width: f32) -> String {
+    let font = egui::FontId::proportional(13.5);
+    let measure = |s: &str| {
+        ui.fonts(|f| {
+            f.layout_no_wrap(s.to_owned(), font.clone(), Color32::PLACEHOLDER)
+                .size()
+                .x
+        })
+    };
+    if max_width <= 0.0 {
+        return String::new();
+    }
+    if measure(text) <= max_width {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut cut = chars.len();
+    while cut > 0 {
+        cut -= 1;
+        let mut candidate: String = chars[..cut].iter().collect();
+        candidate.push('…');
+        if measure(&candidate) <= max_width {
+            return candidate;
+        }
+    }
+    "…".to_string()
+}
+
+fn mac_tree_toggle(ui: &mut egui::Ui, expanded: bool, pal: MacPalette) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(16.0, 18.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(5), pal.hover_bg);
+        }
+        let col = if response.hovered() {
+            pal.text_primary
+        } else {
+            pal.text_secondary
+        };
+        let s = Stroke::new(1.5_f32, col);
+        let c = rect.center();
+        if expanded {
+            painter.line_segment(
+                [egui::pos2(c.x - 3.2, c.y - 1.6), egui::pos2(c.x, c.y + 1.8)],
+                s,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x, c.y + 1.8), egui::pos2(c.x + 3.2, c.y - 1.6)],
+                s,
+            );
+        } else {
+            painter.line_segment(
+                [egui::pos2(c.x - 1.6, c.y - 3.2), egui::pos2(c.x + 1.8, c.y)],
+                s,
+            );
+            painter.line_segment(
+                [egui::pos2(c.x + 1.8, c.y), egui::pos2(c.x - 1.6, c.y + 3.2)],
+                s,
+            );
+        }
+    }
+    response.on_hover_text(if expanded { "Collapse" } else { "Expand" })
+}
+
+fn mac_mini_icon_button(
+    ui: &mut egui::Ui,
+    tooltip: &str,
+    pal: MacPalette,
+    draw_icon: impl FnOnce(&egui::Painter, egui::Rect, Color32),
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if response.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(5), pal.hover_bg);
+        }
+        let col = if response.hovered() {
+            pal.text_primary
+        } else {
+            pal.text_secondary
+        };
+        draw_icon(painter, rect.shrink(4.5), col);
+    }
+    response.on_hover_text(tooltip)
 }
 
 fn mac_drag_handle(ui: &mut egui::Ui, pal: MacPalette, is_dragging: bool) -> egui::Response {

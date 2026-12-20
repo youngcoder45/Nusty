@@ -33,6 +33,6 @@ cargo test
 
 ## Submitting a Pull Request
 
-1. Fork the repository and create a feature branch from `master`.
+1. Fork the repository and create a feature branch from `main`.
 2. Make your changes and verify all CI checks pass locally.
 3. Open a pull request using the provided PR template.

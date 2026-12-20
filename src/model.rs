@@ -345,7 +345,7 @@ impl Workspace {
             ),
             Block::new(
                 BlockKind::BulletedList,
-                "Press Enter to add a new block below. Press Backspace in an empty block to remove it.",
+                "Press Enter to add the next item in a list or to-do. Press Ctrl+Enter to add the next line of the same type. Press Backspace in an empty block to remove it.",
             ),
             Block::new(
                 BlockKind::BulletedList,
