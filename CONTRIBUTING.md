@@ -1,6 +1,6 @@
-# Contributing to notes-rs
+# Contributing to Nusty
 
-Thank you for your interest in contributing to **notes-rs**!
+Thank you for your interest in contributing to **Nusty**!
 
 ## Development Setup
 

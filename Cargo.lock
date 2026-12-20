@@ -1907,18 +1907,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2bf50223579dc7cdcfb3bfcacf7069ff68243f8c363f62ffa99cf000a6b9c451"
 
 [[package]]
-name = "notes-rs"
-version = "1.0.0"
-dependencies = [
- "chrono",
- "directories",
- "eframe",
- "serde",
- "serde_json",
- "uuid",
-]
-
-[[package]]
 name = "num-traits"
 version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1947,6 +1935,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "nusty"
+version = "1.0.0"
+dependencies = [
+ "chrono",
+ "directories",
+ "eframe",
+ "serde",
+ "serde_json",
+ "uuid",
 ]
 
 [[package]]

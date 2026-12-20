@@ -197,6 +197,47 @@ impl Page {
         }
         out
     }
+
+    pub fn search_snippet(&self, query: &str) -> Option<String> {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        for block in &self.blocks {
+            let text = block.content.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let lower = text.to_lowercase();
+            if let Some(pos) = lower.find(&q) {
+                let char_start = lower[..pos].chars().count();
+                let start = char_start.saturating_sub(24);
+                let snippet: String = text.chars().skip(start).take(72).collect();
+                let prefix = if start > 0 { "..." } else { "" };
+                let suffix = if text.chars().count() > start + 72 {
+                    "..."
+                } else {
+                    ""
+                };
+                return Some(format!("{prefix}{}{suffix}", snippet.replace('\n', " ")));
+            }
+        }
+        None
+    }
+
+    pub fn duplicate(&self) -> Page {
+        let mut copy = self.clone();
+        copy.id = Uuid::new_v4();
+        copy.title = format!("{} copy", self.title);
+        copy.favorite = false;
+        let now = Utc::now();
+        copy.created_at = now;
+        copy.updated_at = now;
+        for block in &mut copy.blocks {
+            block.id = Uuid::new_v4();
+        }
+        copy
+    }
 }
 
 fn extract_wiki_links(text: &str, out: &mut Vec<String>) {
@@ -215,9 +256,27 @@ fn extract_wiki_links(text: &str, out: &mut Vec<String>) {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Workspace {
     pub pages: Vec<Page>,
+    #[serde(default = "default_true")]
+    pub dark_mode: bool,
+    #[serde(default = "default_true")]
+    pub sidebar_open: bool,
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self {
+            pages: Vec::new(),
+            dark_mode: true,
+            sidebar_open: true,
+        }
+    }
 }
 
 impl Workspace {
@@ -252,15 +311,19 @@ impl Workspace {
     }
 
     pub fn seed_welcome_workspace() -> Self {
-        let mut welcome = Page::new("Welcome to notes-rs", None);
+        let mut welcome = Page::new("Welcome to Nusty", None);
         welcome.icon = "🚀".into();
         welcome.favorite = true;
         welcome.tags = vec!["guide".into(), "workspace".into()];
         welcome.blocks = vec![
-            Block::new(
-                BlockKind::Callout,
-                "A fast, local-first, block-based workspace built in Rust. Everything is stored locally on your machine with instant search and zero cloud lag.",
-            ),
+            {
+                let mut callout = Block::new(
+                    BlockKind::Callout,
+                    "Nusty is a fast, local-first, block-based workspace built in Rust. Everything is stored locally on your machine with instant search and zero cloud lag.",
+                );
+                callout.extra = "Welcome".into();
+                callout
+            },
             Block::new(BlockKind::Heading2, "Quick Shortcuts"),
             Block::new(
                 BlockKind::BulletedList,
@@ -276,7 +339,15 @@ impl Workspace {
             ),
             Block::new(
                 BlockKind::BulletedList,
-                "Press Ctrl+K anytime to open the Command Palette and jump between pages.",
+                "Press Ctrl+K (Cmd+K on macOS) to open the Command Palette. It searches page titles, tags, and note text.",
+            ),
+            Block::new(
+                BlockKind::BulletedList,
+                "Press Enter to add a new block below. Press Backspace in an empty block to remove it.",
+            ),
+            Block::new(
+                BlockKind::BulletedList,
+                "Shortcuts: Ctrl+N new page, Ctrl+S save, Ctrl+E export Markdown, Ctrl+B toggle sidebar, Ctrl+Shift+D switch theme.",
             ),
             Block::new(BlockKind::Divider, ""),
             Block::new(BlockKind::Heading2, "Interactive Blocks"),
@@ -312,7 +383,7 @@ impl Workspace {
             },
             Block::new(
                 BlockKind::Paragraph,
-                "See [[Welcome to notes-rs]] for keyboard shortcuts.",
+                "See [[Welcome to Nusty]] for keyboard shortcuts.",
             ),
         ];
 
@@ -323,7 +394,7 @@ impl Workspace {
             Block::new(BlockKind::Quote, "Simplicity is prerequisite for reliability. — Edsger W. Dijkstra"),
             Block::new(
                 BlockKind::Paragraph,
-                "Drafting ideas for [[Project Roadmap]] and reviewing [[Welcome to notes-rs]].",
+                "Drafting ideas for [[Project Roadmap]] and reviewing [[Welcome to Nusty]].",
             ),
             Block::new(BlockKind::NumberedList, "Capture raw thoughts quickly"),
             Block::new(BlockKind::NumberedList, "Organize into nested sub-pages"),
@@ -332,6 +403,8 @@ impl Workspace {
 
         Self {
             pages: vec![welcome, roadmap, scratch],
+            dark_mode: true,
+            sidebar_open: true,
         }
     }
 }
@@ -346,6 +419,25 @@ mod tests {
         let welcome_id = ws.pages[0].id;
         let backlinks = ws.backlinks_for(welcome_id);
         assert_eq!(backlinks.len(), 2);
+    }
+
+    #[test]
+    fn duplicate_page_gets_new_ids() {
+        let ws = Workspace::seed_welcome_workspace();
+        let original = &ws.pages[0];
+        let copy = original.duplicate();
+        assert_ne!(copy.id, original.id);
+        assert_eq!(copy.title, format!("{} copy", original.title));
+        assert_eq!(copy.blocks.len(), original.blocks.len());
+        assert!(copy.blocks.iter().all(|b| original.blocks.iter().all(|o| o.id != b.id)));
+    }
+
+    #[test]
+    fn search_snippet_finds_block_text() {
+        let ws = Workspace::seed_welcome_workspace();
+        let snippet = ws.pages[0].search_snippet("local-first").expect("snippet");
+        assert!(snippet.to_lowercase().contains("local-first"));
+        assert!(ws.pages[0].search_snippet("no-such-word").is_none());
     }
 
     #[test]

@@ -11,12 +11,12 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([880.0, 580.0])
-            .with_title("notes-rs — Local-First Block Notes"),
+            .with_title("Nusty"),
         ..Default::default()
     };
 
     eframe::run_native(
-        "notes-rs",
+        "Nusty",
         options,
         Box::new(|cc| Ok(Box::new(NotesApp::new(cc)))),
     )

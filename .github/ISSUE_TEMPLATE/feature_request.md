@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an idea or improvement for notes-rs
+about: Suggest an idea or improvement for Nusty
 title: "[Feature]: "
 labels: enhancement
 ---
@@ -9,7 +9,7 @@ labels: enhancement
 What workflow or limitation would this feature solve?
 
 ## Proposed Solution
-Describe how you envision this working in `notes-rs`.
+Describe how you envision this working in Nusty.
 
 ## Alternatives Considered
 Any alternative approaches or workarounds you've considered.

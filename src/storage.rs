@@ -6,7 +6,7 @@ use directories::ProjectDirs;
 use crate::model::{Page, Workspace};
 
 pub fn default_workspace_path() -> PathBuf {
-    if let Some(proj) = ProjectDirs::from("io", "notes-rs", "notes-rs") {
+    if let Some(proj) = ProjectDirs::from("io", "Nusty", "Nusty") {
         proj.data_dir().join("workspace.json")
     } else {
         std::env::temp_dir().join("nusty").join("workspace.json")
@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn round_trip_workspace() {
-        let dir = std::env::temp_dir().join(format!("notes_rs_test_{}", uuid::Uuid::new_v4()));
+        let dir = std::env::temp_dir().join(format!("nusty_test_{}", uuid::Uuid::new_v4()));
         let path = dir.join("workspace.json");
 
         let (seeded, was_seeded) = load_or_seed(&path).expect("seed should succeed");

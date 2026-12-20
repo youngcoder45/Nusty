@@ -1,5 +1,5 @@
 [package]
-name = "notes-rs"
+name = "nusty"
 version = "1.0.0"
 edition = "2024"
 description = "A fast, local-first, block-based Notion-like note-taking app built in Rust with egui/eframe"
@@ -12,6 +12,3 @@ chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 directories = "6"
 
-[[bin]]
-name = "nusty"
-path = "src/main.rs"

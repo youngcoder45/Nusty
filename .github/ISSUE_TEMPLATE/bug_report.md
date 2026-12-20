@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report a bug or unexpected behavior in notes-rs
+about: Report a bug or unexpected behavior in Nusty
 title: "[Bug]: "
 labels: bug
 ---
@@ -9,7 +9,7 @@ labels: bug
 A clear and concise description of what the bug is.
 
 ## Steps to Reproduce
-1. Launch `notes-rs`
+1. Launch `nusty`
 2. Click / type '...'
 3. Observe error
 
