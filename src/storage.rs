@@ -9,7 +9,7 @@ pub fn default_workspace_path() -> PathBuf {
     if let Some(proj) = ProjectDirs::from("io", "notes-rs", "notes-rs") {
         proj.data_dir().join("workspace.json")
     } else {
-        PathBuf::from("workspace.json")
+        std::env::temp_dir().join("nusty").join("workspace.json")
     }
 }
 
@@ -48,7 +48,7 @@ pub fn export_page_markdown(page: &Page) -> Result<PathBuf, String> {
     let dir = default_workspace_path()
         .parent()
         .map(|p| p.join("exports"))
-        .unwrap_or_else(|| PathBuf::from("exports"));
+        .unwrap_or_else(|| std::env::temp_dir().join("nusty").join("exports"));
     fs::create_dir_all(&dir).map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
 
     let safe_name: String = page

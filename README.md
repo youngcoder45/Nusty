@@ -14,6 +14,35 @@ A fast, local-first, block-based note-taking desktop application built in Rust w
 - **Markdown Export**: Export any page to `.md` with one click.
 - **Dark & Light Modes**: macOS-inspired dark and light themes with system font loading and smooth rounded surfaces.
 
+## Installation
+
+### Prebuilt binaries (GitHub Releases)
+
+Download the archive for your platform from the [latest release](https://github.com/youngcoder45/Nusty/releases/latest):
+
+- Linux x86_64: `nusty-linux-x86_64.tar.gz`
+- macOS (Apple Silicon): `nusty-macos-arm64.tar.gz`
+- Windows x86_64: `nusty-windows-x86_64.zip`
+
+On Linux and macOS:
+
+```bash
+tar -xzf nusty-<platform>.tar.gz
+chmod +x nusty
+./nusty
+```
+
+On Windows, extract `nusty-windows-x86_64.zip` and run `nusty.exe`.
+
+The app stores your workspace in the standard user data directory, so it runs from any folder.
+
+### Install with Cargo
+
+```bash
+cargo install --git https://github.com/youngcoder45/Nusty
+nusty
+```
+
 ## Getting Started
 
 ### Prerequisites
