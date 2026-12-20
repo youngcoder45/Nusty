@@ -623,6 +623,7 @@ impl NotesApp {
             });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_page_tree(
         &mut self,
         ui: &mut egui::Ui,
@@ -1304,28 +1305,26 @@ impl NotesApp {
                                                         .show(ui, |ui| {
                                                             ui.horizontal_wrapped(|ui| {
                                                                 for k in BlockKind::ALL {
-                                                                    if needle == "/"
+                                                                    if (needle == "/"
                                                                         || k.slash_cmd().starts_with(&needle)
                                                                         || k.label()
                                                                             .to_lowercase()
-                                                                            .contains(needle.trim_start_matches('/'))
-                                                                    {
-                                                                        if ui
+                                                                            .contains(needle.trim_start_matches('/')))
+                                                                        && ui
                                                                             .small_button(format!(
                                                                                 "{} ({})",
                                                                                 k.label(),
                                                                                 k.slash_cmd()
                                                                             ))
                                                                             .clicked()
-                                                                        {
-                                                                            actions.push(
-                                                                                BlockAction::Convert(
-                                                                                    idx,
-                                                                                    k,
-                                                                                    String::new(),
-                                                                                ),
-                                                                            );
-                                                                        }
+                                                                    {
+                                                                        actions.push(
+                                                                            BlockAction::Convert(
+                                                                                idx,
+                                                                                k,
+                                                                                String::new(),
+                                                                            ),
+                                                                        );
                                                                     }
                                                                 }
                                                             });
