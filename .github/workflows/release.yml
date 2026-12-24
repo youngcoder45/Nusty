@@ -81,7 +81,7 @@ jobs:
           7z a "$GITHUB_WORKSPACE/${{ matrix.archive }}" nusty.exe
 
       - name: Upload to GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           name: Nusty ${{ github.ref_name }}
           body_path: CHANGELOG.md
