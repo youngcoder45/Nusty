@@ -4,6 +4,10 @@ A fast, local-first, block-based note-taking desktop application built in Rust w
 
 ## Features
 
+![Interface Overview](Screenshots/Interface.png)
+
+The application provides a clean, modern interface designed for efficient note management:
+
 - **Local-First Storage**: Notes are stored locally as JSON (`workspace.json` in your XDG data directory) with atomic writes and zero cloud latency.
 - **Block-Based Editor**: Supports 12 block types — Text, Headings (`H1`–`H3`), Bulleted List, Numbered List, interactive To-Do checkboxes, Quote, Callout, Code Block (with language tag), collapsible Toggle, and Divider.
 - **Slash Commands & Markdown Shortcuts**: Type `/` in a text block for the inline block picker, or use Markdown prefixes (`# `, `## `, `### `, `- `, `[] `, `> `, `---`, ```` ``` ````) to convert blocks automatically.
@@ -11,7 +15,19 @@ A fast, local-first, block-based note-taking desktop application built in Rust w
 - **Drag-to-Reorder**: Hold and drag the 6-dot grip handle on any block to reorder it live.
 - **Nested Pages & Favorites**: Organize pages in a collapsible hierarchy with sub-pages, duplicate pages, pinned favorites, custom page icons, and tags.
 - **Wiki-Links & Backlinks**: Link between pages with `[[Page Title]]` to see clickable outgoing links and automatic backlinks.
-- **Split View & Command Palette**: Open two pages side by side (`Split`) or press `Ctrl+K` / `Cmd+K` to jump to or create any page, or search page text.
+- **Split View & Command Palette**
+
+
+
+Open two pages side by side (`Split`) or press `Ctrl+K` / `Cmd+K` to jump to or create any page, or search page text.**
+
+
+
+Open two pages side by side (`Split`) or press `Ctrl+K` / `Cmd+K` to jump to or create any page, or search page text.
+
+
+
+
 - **Markdown Export**: Export any page to `.md` with one click or `Ctrl+E`.
 - **Dark & Light Modes**: Dark and light themes are saved between sessions, along with sidebar state.
 
