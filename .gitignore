@@ -2,3 +2,5 @@
 **/*.rs.bk
 *.swp
 .DS_Store
+graph*/
+audit.md
