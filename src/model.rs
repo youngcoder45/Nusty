@@ -131,9 +131,29 @@ impl Page {
         let block_words: usize = self
             .blocks
             .iter()
-            .map(|b| b.content.split_whitespace().count() + b.extra.split_whitespace().count())
+            .map(|b| {
+                let mut words = b.content.split_whitespace().count();
+                // Toggle body and callout label are real text. A code block's
+                // `extra` is only the language name, so do not count it.
+                if matches!(b.kind, BlockKind::Toggle | BlockKind::Callout) {
+                    words += b.extra.split_whitespace().count();
+                }
+                words
+            })
             .sum();
         title_words + block_words
+    }
+
+    pub fn matches_query(&self, query: &str) -> bool {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        self.title.to_lowercase().contains(&q)
+            || self.tags.iter().any(|t| t.to_lowercase().contains(&q))
+            || self.blocks.iter().any(|b| {
+                b.content.to_lowercase().contains(&q) || b.extra.to_lowercase().contains(&q)
+            })
     }
 
     pub fn wiki_links(&self) -> Vec<String> {
@@ -149,52 +169,97 @@ impl Page {
 
     pub fn to_markdown(&self) -> String {
         let mut out = String::new();
-        out.push_str(&format!("# {}\n\n", self.title));
+        let title = single_line(&self.title);
+        let title = if title.is_empty() { "Untitled" } else { &title };
+        out.push_str(&format!("# {title}\n\n"));
         if !self.tags.is_empty() {
             out.push_str(&format!("Tags: {}\n\n", self.tags.join(", ")));
         }
 
         let mut num_counter = 0usize;
+        let mut last_was_list = false;
         for block in &self.blocks {
-            if block.kind != BlockKind::NumberedList {
+            let list_like = matches!(
+                block.kind,
+                BlockKind::BulletedList | BlockKind::NumberedList | BlockKind::Todo
+            );
+            if block.kind == BlockKind::NumberedList {
+                num_counter += 1;
+            } else {
                 num_counter = 0;
             }
-            match block.kind {
-                BlockKind::Paragraph => out.push_str(&format!("{}\n\n", block.content)),
-                BlockKind::Heading1 => out.push_str(&format!("# {}\n\n", block.content)),
-                BlockKind::Heading2 => out.push_str(&format!("## {}\n\n", block.content)),
-                BlockKind::Heading3 => out.push_str(&format!("### {}\n\n", block.content)),
-                BlockKind::BulletedList => out.push_str(&format!("- {}\n", block.content)),
+
+            let piece = match block.kind {
+                BlockKind::Paragraph => block.content.clone(),
+                BlockKind::Heading1 => format!("# {}", single_line(&block.content)),
+                BlockKind::Heading2 => format!("## {}", single_line(&block.content)),
+                BlockKind::Heading3 => format!("### {}", single_line(&block.content)),
+                BlockKind::BulletedList => indent_list_item(&block.content, "- "),
                 BlockKind::NumberedList => {
-                    num_counter += 1;
-                    out.push_str(&format!("{num_counter}. {}\n", block.content));
+                    indent_list_item(&block.content, &format!("{num_counter}. "))
                 }
                 BlockKind::Todo => {
                     let mark = if block.checked { "x" } else { " " };
-                    out.push_str(&format!("- [{mark}] {}\n", block.content));
+                    indent_list_item(&block.content, &format!("- [{mark}] "))
                 }
-                BlockKind::Quote => out.push_str(&format!("> {}\n\n", block.content)),
+                BlockKind::Quote => quote_lines(&block.content),
                 BlockKind::Callout => {
                     let label = if block.extra.trim().is_empty() {
                         "NOTE"
                     } else {
                         block.extra.trim()
                     };
-                    out.push_str(&format!("> **{label}:** {}\n\n", block.content));
+                    let mut lines = block.content.lines();
+                    let first = lines.next().unwrap_or("");
+                    let mut text = format!("> **{label}:** {first}");
+                    for line in lines {
+                        text.push('\n');
+                        if line.trim().is_empty() {
+                            text.push('>');
+                        } else {
+                            text.push_str(&format!("> {line}"));
+                        }
+                    }
+                    text
                 }
                 BlockKind::Code => {
                     let lang = block.extra.trim();
-                    out.push_str(&format!("```{lang}\n{}\n```\n\n", block.content));
+                    let longest_run = block
+                        .content
+                        .split(|c: char| c != '`')
+                        .map(str::len)
+                        .max()
+                        .unwrap_or(0);
+                    let fence = "`".repeat((longest_run + 1).max(3));
+                    format!("{fence}{lang}\n{}\n{fence}", block.content)
                 }
-                BlockKind::Toggle => {
-                    out.push_str(&format!(
-                        "<details>\n<summary>{}</summary>\n\n{}\n\n</details>\n\n",
-                        block.content, block.extra
-                    ));
+                BlockKind::Toggle => format!(
+                    "<details>\n<summary>{}</summary>\n\n{}\n\n</details>",
+                    single_line(&block.content),
+                    block.extra.trim()
+                ),
+                BlockKind::Divider => "---".to_string(),
+            };
+
+            if !out.is_empty() && !out.ends_with("\n\n") {
+                if list_like && last_was_list {
+                    out.push('\n');
+                } else {
+                    out.push_str("\n\n");
                 }
-                BlockKind::Divider => out.push_str("---\n\n"),
             }
+            out.push_str(&piece);
+            // Headings and paragraphs always end with a blank line after them.
+            if !list_like {
+                out.push_str("\n\n");
+            }
+            last_was_list = list_like;
         }
+        // Normalize the end of the document to one trailing newline.
+        while out.ends_with('\n') {
+            out.pop();
+        }
+        out.push('\n');
         out
     }
 
@@ -204,22 +269,10 @@ impl Page {
             return None;
         }
         for block in &self.blocks {
-            let text = block.content.trim();
-            if text.is_empty() {
-                continue;
-            }
-            let lower = text.to_lowercase();
-            if let Some(pos) = lower.find(&q) {
-                let char_start = lower[..pos].chars().count();
-                let start = char_start.saturating_sub(24);
-                let snippet: String = text.chars().skip(start).take(72).collect();
-                let prefix = if start > 0 { "..." } else { "" };
-                let suffix = if text.chars().count() > start + 72 {
-                    "..."
-                } else {
-                    ""
-                };
-                return Some(format!("{prefix}{}{suffix}", snippet.replace('\n', " ")));
+            for text in [block.content.as_str(), block.extra.as_str()] {
+                if let Some(snippet) = snippet_for(text, &q) {
+                    return Some(snippet);
+                }
             }
         }
         None
@@ -238,6 +291,61 @@ impl Page {
         }
         copy
     }
+}
+
+fn single_line(text: &str) -> String {
+    text.replace(['\n', '\r'], " ").trim().to_string()
+}
+
+fn indent_list_item(content: &str, marker: &str) -> String {
+    let pad = " ".repeat(marker.chars().count());
+    let mut lines = content.lines();
+    let first = lines.next().unwrap_or("");
+    let mut out = format!("{marker}{first}");
+    for line in lines {
+        out.push('\n');
+        if !line.is_empty() {
+            out.push_str(&pad);
+            out.push_str(line);
+        }
+    }
+    out
+}
+
+fn quote_lines(content: &str) -> String {
+    content
+        .lines()
+        .map(|line| {
+            if line.trim().is_empty() {
+                ">".to_string()
+            } else {
+                format!("> {line}")
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn snippet_for(text: &str, q: &str) -> Option<String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let lower = text.to_lowercase();
+    let pos = lower.find(q)?;
+    let char_start = lower[..pos].chars().count();
+    let start = char_start.saturating_sub(24);
+    let snippet: String = text.chars().skip(start).take(72).collect();
+    let prefix = if start > 0 { "..." } else { "" };
+    let suffix = if text.chars().count() > start + 72 {
+        "..."
+    } else {
+        ""
+    };
+    Some(format!(
+        "{prefix}{}{suffix}",
+        snippet.replace(['\n', '\r'], " ")
+    ))
 }
 
 fn extract_wiki_links(text: &str, out: &mut Vec<String>) {
@@ -267,6 +375,12 @@ pub struct Workspace {
     pub dark_mode: bool,
     #[serde(default = "default_true")]
     pub sidebar_open: bool,
+    #[serde(default)]
+    pub active_page_id: Option<Uuid>,
+    #[serde(default)]
+    pub secondary_page_id: Option<Uuid>,
+    #[serde(default)]
+    pub split_view: bool,
 }
 
 impl Default for Workspace {
@@ -275,6 +389,9 @@ impl Default for Workspace {
             pages: Vec::new(),
             dark_mode: true,
             sidebar_open: true,
+            active_page_id: None,
+            secondary_page_id: None,
+            split_view: false,
         }
     }
 }
@@ -412,11 +529,16 @@ impl Workspace {
             ),
         ];
 
-        Self {
+        let mut ws = Self {
             pages: vec![welcome, roadmap, scratch],
             dark_mode: true,
             sidebar_open: true,
-        }
+            active_page_id: None,
+            secondary_page_id: None,
+            split_view: false,
+        };
+        ws.active_page_id = ws.pages.first().map(|p| p.id);
+        ws
     }
 }
 
@@ -462,5 +584,99 @@ mod tests {
         assert!(md.contains("# Project Roadmap"));
         assert!(md.contains("```rust"));
         assert!(md.contains("- [ ] Block-based editor with slash commands"));
+    }
+
+    #[test]
+    fn markdown_export_separates_lists_from_other_blocks() {
+        let mut page = Page::new("Lists", None);
+        page.blocks = vec![
+            Block::new(BlockKind::Paragraph, "Intro"),
+            Block::new(BlockKind::BulletedList, "one"),
+            Block::new(BlockKind::BulletedList, "two"),
+            Block::new(BlockKind::Paragraph, "After"),
+            Block::new(BlockKind::NumberedList, "first"),
+            Block::new(BlockKind::NumberedList, "second"),
+        ];
+        let md = page.to_markdown();
+        assert!(md.contains("Intro\n\n- one\n- two\n\nAfter\n\n1. first\n2. second\n"));
+        assert!(md.ends_with("2. second\n"));
+        assert!(!md.ends_with("\n\n"));
+    }
+
+    #[test]
+    fn markdown_export_round_trips_through_importer() {
+        let ws = Workspace::seed_welcome_workspace();
+        for page in &ws.pages {
+            let md = page.to_markdown();
+            let parsed = crate::markdown::markdown_to_page(Some(&page.title), &md);
+            assert_eq!(parsed.title, page.title);
+            assert_eq!(parsed.tags, page.tags);
+            assert_eq!(parsed.blocks.len(), page.blocks.len(), "page {}", page.title);
+            for (a, b) in parsed.blocks.iter().zip(page.blocks.iter()) {
+                assert_eq!(a.kind, b.kind, "page {}", page.title);
+                assert_eq!(a.content, b.content, "page {}", page.title);
+                assert_eq!(a.checked, b.checked, "page {}", page.title);
+                assert_eq!(a.extra, b.extra, "page {}", page.title);
+            }
+        }
+    }
+
+    #[test]
+    fn markdown_export_uses_long_fence_when_code_has_backticks() {
+        let mut page = Page::new("Code", None);
+        let mut code = Block::new(BlockKind::Code, "```\ninner\n```");
+        code.extra = "md".into();
+        page.blocks = vec![code];
+        let md = page.to_markdown();
+        assert!(md.contains("````md\n```\ninner\n```\n````"));
+    }
+
+    #[test]
+    fn markdown_export_handles_empty_page_and_callout_lines() {
+        let mut page = Page::new("", None);
+        page.blocks = vec![
+            Block::new(BlockKind::Callout, "first line\nsecond line"),
+            Block::new(BlockKind::Paragraph, ""),
+        ];
+        let md = page.to_markdown();
+        assert!(md.starts_with("# Untitled\n\n"));
+        assert!(md.contains("> **Note:** first line\n> second line"));
+        assert!(md.ends_with('\n'));
+    }
+
+    #[test]
+    fn export_search_snippet_handles_unicode() {
+        let mut page = Page::new("Unicode", None);
+        page.blocks = vec![Block::new(BlockKind::Paragraph, "日本語のテキストと search term です")];
+        let snippet = page.search_snippet("SEARCH").expect("snippet");
+        assert!(snippet.contains("search"));
+    }
+
+    #[test]
+    fn markdown_export_prefixes_every_quote_line() {
+        let mut page = Page::new("Quote", None);
+        page.blocks = vec![Block::new(BlockKind::Quote, "line one\nline two")];
+        let md = page.to_markdown();
+        assert!(md.contains("> line one\n> line two"));
+    }
+
+    #[test]
+    fn search_matches_extra_text_and_titles() {
+        let ws = Workspace::seed_welcome_workspace();
+        assert!(ws.pages[0].matches_query("LocAl-FiRsT"));
+        assert!(ws.pages[0].matches_query("guide"));
+        let toggle_text = ws.pages[0]
+            .search_snippet("serialized to JSON")
+            .expect("toggle body snippet");
+        assert!(toggle_text.contains("serialized to JSON"));
+    }
+
+    #[test]
+    fn word_count_ignores_code_language_name() {
+        let mut page = Page::new("", None);
+        let mut code = Block::new(BlockKind::Code, "let x = 1;");
+        code.extra = "rust".into();
+        page.blocks = vec![code];
+        assert_eq!(page.word_count(), 4);
     }
 }

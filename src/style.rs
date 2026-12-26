@@ -74,6 +74,31 @@ pub fn load_macos_fonts(ctx: &egui::Context) {
         }
     }
 
+    // Optional bold family for rendered Markdown. Falls back when missing.
+    let bold_candidates = [
+        "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Bold.ttf",
+        "/usr/share/fonts/abattis-cantarell-fonts/Cantarell-Bold.otf",
+        "/usr/share/fonts/google-droid-sans-fonts/DroidSans-Bold.ttf",
+    ];
+    for path in bold_candidates {
+        if Path::new(path).exists()
+            && let Ok(bytes) = fs::read(path)
+        {
+            fonts
+                .font_data
+                .insert("mac_bold".to_owned(), FontData::from_owned(bytes).into());
+            let mut family = vec!["mac_bold".to_owned()];
+            if let Some(prop) = fonts.families.get(&FontFamily::Proportional) {
+                family.extend(prop.iter().cloned());
+            }
+            fonts
+                .families
+                .insert(FontFamily::Name("bold".into()), family);
+            break;
+        }
+    }
+
     let mono_candidates = [
         "/usr/share/fonts/adwaita-mono-fonts/AdwaitaMono-Regular.ttf",
         "/usr/share/fonts/google-noto/NotoSansMono-Regular.ttf",

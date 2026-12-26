@@ -1,10 +1,15 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use eframe::egui::{self, Color32, CornerRadius, RichText, ScrollArea, Stroke};
+use eframe::egui::{
+    self, Color32, CornerRadius, FontId, RichText, ScrollArea, Stroke, TextFormat,
+    text::LayoutJob,
+};
 use uuid::Uuid;
 
+use crate::markdown::{self, InlineLink};
 use crate::model::{Block, BlockKind, Page, Workspace};
 use crate::storage;
 use crate::style::{MacPalette, apply_macos_theme, load_macos_fonts};
@@ -30,6 +35,7 @@ enum BlockAction {
     MoveDown(usize),
     Delete(usize),
     Convert(usize, BlockKind, String),
+    ConvertTodo(usize, String, bool),
 }
 
 pub struct NotesApp {
@@ -50,9 +56,25 @@ pub struct NotesApp {
     cmd_palette_open: bool,
     cmd_query: String,
     focus_cmd_input: bool,
+    cmd_selected: usize,
 
     focus_block_id: Option<Uuid>,
     dragging_block: Option<(Uuid, usize)>,
+
+    // Undo/redo history and autosave state.
+    last_committed: Workspace,
+    undo_stack: Vec<Workspace>,
+    redo_stack: Vec<Workspace>,
+    undo_group_open: bool,
+    last_undo_time: Instant,
+    dirty_since: Option<Instant>,
+    workspace_changed: bool,
+    force_new_undo: bool,
+
+    import_open: bool,
+    import_text: String,
+    import_path: String,
+    shortcuts_open: bool,
 }
 
 impl NotesApp {
@@ -68,15 +90,25 @@ impl NotesApp {
                 format!("Using in-memory workspace ({err})"),
             ),
         };
-        apply_macos_theme(&cc.egui_ctx, ws.dark_mode);
-        let dark_mode = ws.dark_mode;
-        let sidebar_open = ws.sidebar_open;
-
         if ws.pages.is_empty() {
             ws.pages.push(Page::new("Untitled", None));
         }
-        let active_page_id = ws.pages[0].id;
-        let tags_buffer = ws.pages[0].tags.join(", ");
+        let active_page_id = ws
+            .active_page_id
+            .filter(|id| ws.find_page(*id).is_some())
+            .unwrap_or(ws.pages[0].id);
+        let secondary_page_id = ws
+            .secondary_page_id
+            .filter(|id| ws.find_page(*id).is_some());
+        let split_view = ws.split_view;
+        apply_macos_theme(&cc.egui_ctx, ws.dark_mode);
+        let dark_mode = ws.dark_mode;
+        let sidebar_open = ws.sidebar_open;
+        let tags_buffer = ws
+            .find_page(active_page_id)
+            .map(|p| p.tags.join(", "))
+            .unwrap_or_default();
+        let last_committed = ws.clone();
 
         Self {
             ws,
@@ -84,8 +116,8 @@ impl NotesApp {
             status_message,
             dark_mode,
             active_page_id,
-            secondary_page_id: None,
-            split_view: false,
+            secondary_page_id,
+            split_view,
             sidebar_open,
             sidebar_search: String::new(),
             collapsed_tree: HashSet::new(),
@@ -93,17 +125,132 @@ impl NotesApp {
             cmd_palette_open: false,
             cmd_query: String::new(),
             focus_cmd_input: false,
+            cmd_selected: 0,
             focus_block_id: None,
             dragging_block: None,
+            last_committed,
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            undo_group_open: false,
+            last_undo_time: Instant::now(),
+            dirty_since: None,
+            workspace_changed: false,
+            force_new_undo: false,
+            import_open: false,
+            import_text: String::new(),
+            import_path: String::new(),
+            shortcuts_open: false,
         }
     }
 
     fn save(&mut self) {
         self.ws.dark_mode = self.dark_mode;
         self.ws.sidebar_open = self.sidebar_open;
+        self.ws.active_page_id = Some(self.active_page_id);
+        self.ws.secondary_page_id = self.secondary_page_id;
+        self.ws.split_view = self.split_view;
         match storage::save_to_path(&self.ws, &self.ws_path) {
-            Ok(()) => self.status_message = "Saved locally".into(),
+            Ok(()) => {
+                self.status_message = "Saved locally".into();
+                self.dirty_since = None;
+            }
             Err(err) => self.status_message = format!("Save error: {err}"),
+        }
+    }
+
+    fn schedule_save(&mut self) {
+        if self.dirty_since.is_none() {
+            self.dirty_since = Some(Instant::now());
+        }
+    }
+
+    /// Mark a note edit. Text edits are grouped into one undo step per burst.
+    fn mark_dirty(&mut self) {
+        self.workspace_changed = true;
+        self.schedule_save();
+    }
+
+    /// Mark a change that must be saved at once and becomes its own undo step.
+    fn mark_structural(&mut self) {
+        self.workspace_changed = true;
+        self.force_new_undo = true;
+    }
+
+    fn commit_changes(&mut self, ctx: &egui::Context) {
+        if self.workspace_changed {
+            let now = Instant::now();
+            let start_group = self.force_new_undo
+                || !self.undo_group_open
+                || now.duration_since(self.last_undo_time) > Duration::from_millis(1200);
+            if start_group {
+                self.undo_stack.push(self.last_committed.clone());
+                if self.undo_stack.len() > 100 {
+                    self.undo_stack.remove(0);
+                }
+                self.last_undo_time = now;
+                self.undo_group_open = true;
+            }
+            self.redo_stack.clear();
+            self.last_committed = self.ws.clone();
+            self.force_new_undo = false;
+            self.workspace_changed = false;
+        }
+
+        if let Some(since) = self.dirty_since {
+            if since.elapsed() >= Duration::from_millis(450) {
+                self.save();
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+    }
+
+    fn restore_from_history(&mut self, _ctx: &egui::Context) {
+        if self.ws.pages.is_empty() {
+            self.ws.pages.push(Page::new("Untitled", None));
+        }
+        // Undo restores notes, not UI state. Keep the current page, split view
+        // and theme unless the restored workspace no longer has that page.
+        if self.ws.find_page(self.active_page_id).is_none() {
+            self.active_page_id = self.ws.pages[0].id;
+        }
+        if let Some(sec) = self.secondary_page_id
+            && self.ws.find_page(sec).is_none()
+        {
+            self.secondary_page_id = None;
+        }
+        if let Some(p) = self.ws.find_page(self.active_page_id) {
+            self.tags_buffer = p.tags.join(", ");
+        }
+        self.focus_block_id = None;
+        self.dragging_block = None;
+        self.workspace_changed = false;
+        self.force_new_undo = false;
+        self.undo_group_open = false;
+        self.dirty_since = None;
+        self.save();
+        self.last_committed = self.ws.clone();
+    }
+
+    fn undo(&mut self, ctx: &egui::Context) {
+        if let Some(prev) = self.undo_stack.pop() {
+            let current = self.ws.clone();
+            self.redo_stack.push(current);
+            self.ws = prev;
+            self.restore_from_history(ctx);
+        } else {
+            self.status_message = "Nothing to undo".into();
+        }
+    }
+
+    fn redo(&mut self, ctx: &egui::Context) {
+        if let Some(next) = self.redo_stack.pop() {
+            let current = self.ws.clone();
+            self.undo_stack.push(current);
+            self.ws = next;
+            self.restore_from_history(ctx);
+        } else {
+            self.status_message = "Nothing to redo".into();
         }
     }
 
@@ -129,6 +276,15 @@ impl NotesApp {
         }
     }
 
+    fn export_all_pages(&mut self) {
+        match storage::export_all_pages_markdown(&self.ws.pages) {
+            Ok((count, dir)) => {
+                self.status_message = format!("Exported {count} pages to {}", dir.display());
+            }
+            Err(err) => self.status_message = err,
+        }
+    }
+
     fn duplicate_page(&mut self, id: Uuid) {
         let Some(pos) = self.ws.pages.iter().position(|p| p.id == id) else {
             return;
@@ -137,6 +293,7 @@ impl NotesApp {
         let new_id = copy.id;
         self.ws.pages.insert(pos + 1, copy);
         self.select_page(new_id);
+        self.mark_structural();
         self.save();
     }
 
@@ -144,6 +301,7 @@ impl NotesApp {
         if let Some(p) = self.ws.find_page(id) {
             self.active_page_id = id;
             self.tags_buffer = p.tags.join(", ");
+            self.schedule_save();
         }
     }
 
@@ -155,8 +313,91 @@ impl NotesApp {
         }
         self.ws.pages.push(page);
         self.select_page(id);
+        self.mark_structural();
         self.save();
         id
+    }
+
+    fn import_markdown_document(&mut self, title: Option<&str>, text: &str) {
+        let mut page = crate::markdown::markdown_to_page(title, text);
+        page.created_at = Utc::now();
+        page.updated_at = Utc::now();
+        let id = page.id;
+        let block_count = page.blocks.len();
+        self.ws.pages.push(page);
+        self.active_page_id = id;
+        if let Some(p) = self.ws.find_page(id) {
+            self.tags_buffer = p.tags.join(", ");
+        }
+        self.mark_structural();
+        self.save();
+        self.import_open = false;
+        self.import_text.clear();
+        self.import_path.clear();
+        self.status_message = format!("Imported {block_count} blocks from Markdown");
+    }
+
+    fn import_markdown_file(&mut self, path: &PathBuf) {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let stem = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_string);
+                self.import_markdown_document(stem.as_deref(), &text);
+            }
+            Err(err) => {
+                self.status_message = format!("Import error: {err}");
+                self.import_open = true;
+            }
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
+        if dropped.is_empty() {
+            return;
+        }
+        let mut imported = 0usize;
+        for file in dropped {
+            if let Some(path) = file.path.as_ref() {
+                let is_markdown = path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(|e| {
+                        let e = e.to_lowercase();
+                        e == "md" || e == "markdown" || e == "txt"
+                    })
+                    .unwrap_or(false);
+                if !is_markdown {
+                    self.status_message = format!(
+                        "Skipped {} (only .md, .markdown and .txt files can be imported)",
+                        path.display()
+                    );
+                    continue;
+                }
+                match std::fs::read_to_string(path) {
+                    Ok(text) => {
+                        let stem = path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(str::to_string);
+                        self.import_markdown_document(stem.as_deref(), &text);
+                        imported += 1;
+                    }
+                    Err(err) => {
+                        self.status_message = format!("Import error: {err}");
+                    }
+                }
+            } else if let Some(text) = file.bytes.as_ref() {
+                let text = String::from_utf8_lossy(text);
+                self.import_markdown_document(None, &text);
+                imported += 1;
+            }
+        }
+        if imported > 0 {
+            self.status_message = format!("Imported {imported} Markdown file(s)");
+        }
     }
 
     fn delete_page_recursive(&mut self, id: Uuid) {
@@ -184,57 +425,83 @@ impl NotesApp {
         {
             self.secondary_page_id = None;
         }
+        self.mark_structural();
         self.save();
     }
 
     fn handle_shortcuts(&mut self, ctx: &egui::Context) {
-        let open_cmd = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K))
-            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::K));
-        if open_cmd {
-            self.cmd_palette_open = !self.cmd_palette_open;
-            self.cmd_query.clear();
-            self.focus_cmd_input = true;
+        if command_shortcut(ctx, egui::Modifiers::NONE, egui::Key::K) {
+            self.open_command_palette();
         }
 
-        let new_page = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N))
-            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::N));
-        if new_page {
+        if command_shortcut(ctx, egui::Modifiers::NONE, egui::Key::N) {
             self.create_page("Untitled", None);
         }
 
-        let save_now = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
-            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::S));
-        if save_now {
+        if command_shortcut(ctx, egui::Modifiers::NONE, egui::Key::S) {
             self.save();
         }
 
-        let export_now = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::E))
-            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::E));
-        if export_now {
+        if command_shortcut(ctx, egui::Modifiers::SHIFT, egui::Key::E) {
+            self.export_all_pages();
+        } else if command_shortcut(ctx, egui::Modifiers::NONE, egui::Key::E) {
             self.export_active_page();
         }
 
-        let toggle_side = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::B))
-            || ctx.input_mut(|i| i.consume_key(egui::Modifiers::CTRL, egui::Key::B));
-        if toggle_side {
+        if command_shortcut(ctx, egui::Modifiers::NONE, egui::Key::B) {
             self.toggle_sidebar();
         }
 
-        let toggle_dark = ctx.input_mut(|i| {
-            i.consume_key(
-                egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
-                egui::Key::D,
-            )
-        }) || ctx.input_mut(|i| {
-            i.consume_key(egui::Modifiers::CTRL | egui::Modifiers::SHIFT, egui::Key::D)
-        });
-        if toggle_dark {
+        if command_shortcut(ctx, egui::Modifiers::SHIFT, egui::Key::D) {
             self.toggle_theme(ctx);
+        }
+
+        if command_shortcut(ctx, egui::Modifiers::SHIFT, egui::Key::Z) {
+            self.redo(ctx);
+        } else if command_shortcut(ctx, egui::Modifiers::NONE, egui::Key::Z) {
+            self.undo(ctx);
+        } else if command_shortcut(ctx, egui::Modifiers::NONE, egui::Key::Y) {
+            self.redo(ctx);
+        }
+
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::F1)) {
+            self.shortcuts_open = !self.shortcuts_open;
+        }
+
+        if command_shortcut(ctx, egui::Modifiers::NONE, egui::Key::F) {
+            self.open_command_palette();
         }
 
         if self.cmd_palette_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.cmd_palette_open = false;
         }
+        if self.import_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.import_open = false;
+        }
+        if self.shortcuts_open && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.shortcuts_open = false;
+        }
+    }
+
+    fn open_command_palette(&mut self) {
+        self.cmd_palette_open = true;
+        self.cmd_query.clear();
+        self.focus_cmd_input = true;
+        self.cmd_selected = 0;
+    }
+
+    fn toggle_split_view(&mut self) {
+        self.split_view = !self.split_view;
+        if self.split_view && self.secondary_page_id.is_none() {
+            self.secondary_page_id = self
+                .ws
+                .pages
+                .iter()
+                .find(|p| p.id != self.active_page_id)
+                .map(|p| p.id)
+                .or(Some(self.active_page_id));
+        }
+        self.schedule_save();
     }
 
     fn render_top_bar(&mut self, ctx: &egui::Context) {
@@ -308,29 +575,20 @@ impl NotesApp {
                         }
                     });
 
-                    // Center: Elongated Search Bar
+                    // Center: Search button that opens the command palette
                     cols[1].centered_and_justified(|ui| {
                         let search_w = ui.available_width().clamp(220.0, 440.0);
-                        egui::Frame::new()
-                            .fill(pal.surface_bg)
-                            .stroke(Stroke::new(1.0_f32, pal.hairline))
-                            .corner_radius(CornerRadius::same(10))
-                            .inner_margin(egui::Margin::symmetric(10, 5))
-                            .show(ui, |ui| {
-                                ui.set_width(search_w);
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new("🔍").small().color(pal.text_secondary));
-                                    let resp = ui.add(
-                                        egui::TextEdit::singleline(&mut self.cmd_query)
-                                            .frame(false)
-                                            .hint_text("Search notes or jump to page...  ⌘K")
-                                            .desired_width(search_w - 36.0),
-                                    );
-                                    if resp.gained_focus() || resp.changed() {
-                                        self.cmd_palette_open = true;
-                                    }
-                                });
-                            });
+                        let btn = egui::Button::new(
+                            RichText::new("🔍  Search notes or jump to page...    ⌘K")
+                                .color(pal.text_secondary),
+                        )
+                        .fill(pal.surface_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                        .corner_radius(CornerRadius::same(10))
+                        .min_size(egui::vec2(search_w, 0.0));
+                        if ui.add(btn).on_hover_text("Search notes (Ctrl+F)").clicked() {
+                            self.open_command_palette();
+                        }
                     });
 
                     // Right: Icon-only action buttons with hover tooltips
@@ -442,20 +700,16 @@ impl NotesApp {
                         )
                         .clicked()
                         {
-                            self.split_view = !self.split_view;
-                            if self.split_view && self.secondary_page_id.is_none() {
-                                self.secondary_page_id = self
-                                    .ws
-                                    .pages
-                                    .iter()
-                                    .find(|p| p.id != self.active_page_id)
-                                    .map(|p| p.id)
-                                    .or(Some(self.active_page_id));
-                            }
+                            self.toggle_split_view();
                         }
 
+                        let status = if self.dirty_since.is_some() {
+                            "Saving..."
+                        } else {
+                            self.status_message.as_str()
+                        };
                         ui.label(
-                            RichText::new(&self.status_message)
+                            RichText::new(status)
                                 .small()
                                 .color(pal.text_secondary),
                         );
@@ -490,11 +744,32 @@ impl NotesApp {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
                             .button(RichText::new("+").size(16.0).strong())
-                            .on_hover_text("New page")
+                            .on_hover_text("New page (Ctrl+N)")
                             .clicked()
                         {
                             self.create_page("Untitled", None);
                         }
+                        ui.menu_button(RichText::new("⋯").size(15.0), |ui| {
+                            if ui.button("Import Markdown...").clicked() {
+                                self.import_open = true;
+                                ui.close_menu();
+                            }
+                            if ui.button("Export current page (.md)").clicked() {
+                                self.export_active_page();
+                                ui.close_menu();
+                            }
+                            if ui.button("Export all pages (.md)").clicked() {
+                                self.export_all_pages();
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                            if ui.button("Keyboard shortcuts (F1)").clicked() {
+                                self.shortcuts_open = true;
+                                ui.close_menu();
+                            }
+                        })
+                        .response
+                        .on_hover_text("More");
                     });
                 });
 
@@ -529,13 +804,7 @@ impl NotesApp {
                                 .ws
                                 .pages
                                 .iter()
-                                .filter(|p| {
-                                    p.title.to_lowercase().contains(&query)
-                                        || p.tags.iter().any(|t| t.to_lowercase().contains(&query))
-                                        || p.blocks
-                                            .iter()
-                                            .any(|b| b.content.to_lowercase().contains(&query))
-                                })
+                                .filter(|p| p.matches_query(&query))
                                 .map(|p| {
                                     (
                                         p.id,
@@ -754,6 +1023,8 @@ impl NotesApp {
         let mut actions: Vec<BlockAction> = Vec::new();
         let mut navigate_to: Option<Uuid> = None;
         let mut create_linked_page: Option<String> = None;
+        let mut clicked_link: Option<InlineLink> = None;
+        let mut copied_markdown = false;
         let mut row_rects: Vec<(usize, egui::Rect)> = Vec::new();
 
         ScrollArea::vertical()
@@ -998,93 +1269,88 @@ impl NotesApp {
                                                 ui.add_space(6.0);
                                             }
                                             BlockKind::Heading1 => {
-                                                let resp = ui.add(
-                                                    egui::TextEdit::singleline(&mut block.content)
-                                                        .id(egui::Id::new(block.id))
-                                                        .font(egui::FontId::proportional(24.0))
-                                                        .frame(false)
-                                                        .hint_text("Heading 1")
-                                                        .desired_width(width),
+                                                let res = editable_text(
+                                                    ui, egui::Id::new(block.id), &mut block.content,
+                                                    false, 24.0, "Heading 1", width, pal, None, false,
+                                                    should_focus,
                                                 );
                                                 if should_focus {
-                                                    resp.request_focus();
                                                     self.focus_block_id = None;
                                                 }
-                                                if resp.changed() {
+                                                if res.changed {
                                                     changed = true;
+                                                }
+                                                if res.clicked_link.is_some() {
+                                                    clicked_link = res.clicked_link;
                                                 }
                                             }
                                             BlockKind::Heading2 => {
-                                                let resp = ui.add(
-                                                    egui::TextEdit::singleline(&mut block.content)
-                                                        .id(egui::Id::new(block.id))
-                                                        .font(egui::FontId::proportional(19.0))
-                                                        .frame(false)
-                                                        .hint_text("Heading 2")
-                                                        .desired_width(width),
+                                                let res = editable_text(
+                                                    ui, egui::Id::new(block.id), &mut block.content,
+                                                    false, 19.0, "Heading 2", width, pal, None, false,
+                                                    should_focus,
                                                 );
                                                 if should_focus {
-                                                    resp.request_focus();
                                                     self.focus_block_id = None;
                                                 }
-                                                if resp.changed() {
+                                                if res.changed {
                                                     changed = true;
+                                                }
+                                                if res.clicked_link.is_some() {
+                                                    clicked_link = res.clicked_link;
                                                 }
                                             }
                                             BlockKind::Heading3 => {
-                                                let resp = ui.add(
-                                                    egui::TextEdit::singleline(&mut block.content)
-                                                        .id(egui::Id::new(block.id))
-                                                        .font(egui::FontId::proportional(16.0))
-                                                        .frame(false)
-                                                        .hint_text("Heading 3")
-                                                        .desired_width(width),
+                                                let res = editable_text(
+                                                    ui, egui::Id::new(block.id), &mut block.content,
+                                                    false, 16.0, "Heading 3", width, pal, None, false,
+                                                    should_focus,
                                                 );
                                                 if should_focus {
-                                                    resp.request_focus();
                                                     self.focus_block_id = None;
                                                 }
-                                                if resp.changed() {
+                                                if res.changed {
                                                     changed = true;
+                                                }
+                                                if res.clicked_link.is_some() {
+                                                    clicked_link = res.clicked_link;
                                                 }
                                             }
                                             BlockKind::BulletedList => {
                                                 ui.horizontal_top(|ui| {
                                                     ui.label(RichText::new("•").strong());
-                                                    let resp = ui.add(
-                                                        egui::TextEdit::multiline(&mut block.content)
-                                                            .id(egui::Id::new(block.id))
-                                                            .frame(false)
-                                                            .desired_rows(1)
-                                                            .hint_text("List item")
-                                                            .desired_width(width - 20.0),
+                                                    let res = editable_text(
+                                                        ui, egui::Id::new(block.id), &mut block.content,
+                                                        true, 14.5, "List item", width - 20.0, pal,
+                                                        None, false, should_focus,
                                                     );
                                                     if should_focus {
-                                                        resp.request_focus();
                                                         self.focus_block_id = None;
                                                     }
-                                                    if resp.changed() {
+                                                    if res.changed {
                                                         changed = true;
+                                                    }
+                                                    if res.clicked_link.is_some() {
+                                                        clicked_link = res.clicked_link;
                                                     }
                                                 });
                                             }
                                             BlockKind::NumberedList => {
                                                 ui.horizontal_top(|ui| {
                                                     ui.label(RichText::new(format!("{num_idx}.")).strong());
-                                                    let resp = ui.add(
-                                                        egui::TextEdit::multiline(&mut block.content)
-                                                            .id(egui::Id::new(block.id))
-                                                            .frame(false)
-                                                            .desired_rows(1)
-                                                            .hint_text("List item")
-                                                            .desired_width(width - 26.0),
+                                                    let res = editable_text(
+                                                        ui, egui::Id::new(block.id), &mut block.content,
+                                                        true, 14.5, "List item", width - 26.0, pal,
+                                                        None, false, should_focus,
                                                     );
                                                     if should_focus {
-                                                        resp.request_focus();
                                                         self.focus_block_id = None;
                                                     }
-                                                    if resp.changed() {
+                                                    if res.changed {
                                                         changed = true;
+                                                    }
+                                                    if res.clicked_link.is_some() {
+                                                        clicked_link = res.clicked_link;
                                                     }
                                                 });
                                             }
@@ -1093,26 +1359,25 @@ impl NotesApp {
                                                     if mac_checkbox(ui, &mut block.checked, pal).changed() {
                                                         changed = true;
                                                     }
-                                                    let color = if block.checked {
+                                                    let checked = block.checked;
+                                                    let color = if checked {
                                                         pal.text_secondary
                                                     } else {
                                                         pal.text_primary
                                                     };
-                                                    let resp = ui.add(
-                                                        egui::TextEdit::multiline(&mut block.content)
-                                                            .id(egui::Id::new(block.id))
-                                                            .frame(false)
-                                                            .desired_rows(1)
-                                                            .text_color(color)
-                                                            .hint_text("To-do")
-                                                            .desired_width(width - 34.0),
+                                                    let res = editable_text(
+                                                        ui, egui::Id::new(block.id), &mut block.content,
+                                                        true, 14.5, "To-do", width - 34.0, pal,
+                                                        Some(color), checked, should_focus,
                                                     );
                                                     if should_focus {
-                                                        resp.request_focus();
                                                         self.focus_block_id = None;
                                                     }
-                                                    if resp.changed() {
+                                                    if res.changed {
                                                         changed = true;
+                                                    }
+                                                    if res.clicked_link.is_some() {
+                                                        clicked_link = res.clicked_link;
                                                     }
                                                 });
                                             }
@@ -1133,16 +1398,20 @@ impl NotesApp {
                                                                 CornerRadius::same(2),
                                                                 pal.accent,
                                                             );
-                                                            let resp = ui.add(
-                                                                egui::TextEdit::multiline(&mut block.content)
-                                                                    .id(egui::Id::new(block.id))
-                                                                    .frame(false)
-                                                                    .desired_rows(1)
-                                                                    .hint_text("Quote...")
-                                                                    .desired_width(width - 42.0),
+                                                            let res = editable_text(
+                                                                ui, egui::Id::new(block.id),
+                                                                &mut block.content, true, 14.5,
+                                                                "Quote...", width - 42.0, pal, None,
+                                                                false, should_focus,
                                                             );
-                                                            if resp.changed() {
+                                                            if should_focus {
+                                                                self.focus_block_id = None;
+                                                            }
+                                                            if res.changed {
                                                                 changed = true;
+                                                            }
+                                                            if res.clicked_link.is_some() {
+                                                                clicked_link = res.clicked_link;
                                                             }
                                                         });
                                                     });
@@ -1159,30 +1428,34 @@ impl NotesApp {
                                                     .show(ui, |ui| {
                                                         ui.horizontal(|ui| {
                                                             ui.label(RichText::new("💡").strong());
-                                                            if ui
-                                                                .add(
-                                                                    egui::TextEdit::singleline(&mut block.extra)
-                                                                        .frame(false)
-                                                                        .desired_width(80.0)
-                                                                        .hint_text("Note"),
-                                                                )
-                                                                .changed()
-                                                            {
+                                                            let res = editable_text(
+                                                                ui,
+                                                                egui::Id::new((
+                                                                    "callout_label",
+                                                                    block.id,
+                                                                )),
+                                                                &mut block.extra,
+                                                                false, 13.5, "Note", 80.0, pal,
+                                                                None, false, false,
+                                                            );
+                                                            if res.changed {
                                                                 changed = true;
                                                             }
                                                         });
-                                                        if ui
-                                                            .add(
-                                                                egui::TextEdit::multiline(&mut block.content)
-                                                                    .id(egui::Id::new(block.id))
-                                                                    .frame(false)
-                                                                    .desired_rows(2)
-                                                                    .hint_text("Callout text...")
-                                                                    .desired_width(width - 32.0),
-                                                            )
-                                                            .changed()
-                                                        {
+                                                        let res = editable_text(
+                                                            ui, egui::Id::new(block.id),
+                                                            &mut block.content, true, 14.5,
+                                                            "Callout text...", width - 32.0, pal,
+                                                            None, false, should_focus,
+                                                        );
+                                                        if should_focus {
+                                                            self.focus_block_id = None;
+                                                        }
+                                                        if res.changed {
                                                             changed = true;
+                                                        }
+                                                        if res.clicked_link.is_some() {
+                                                            clicked_link = res.clicked_link;
                                                         }
                                                     });
                                             }
@@ -1201,9 +1474,15 @@ impl NotesApp {
                                                             );
                                                             if ui
                                                                 .add(
-                                                                    egui::TextEdit::singleline(&mut block.extra)
-                                                                        .frame(false)
-                                                                        .desired_width(80.0),
+                                                                    egui::TextEdit::singleline(
+                                                                        &mut block.extra,
+                                                                    )
+                                                                    .id(egui::Id::new((
+                                                                        "code_lang",
+                                                                        block.id,
+                                                                    )))
+                                                                    .frame(false)
+                                                                    .desired_width(80.0),
                                                                 )
                                                                 .changed()
                                                             {
@@ -1235,67 +1514,83 @@ impl NotesApp {
                                                         block.collapsed = !block.collapsed;
                                                         changed = true;
                                                     }
-                                                    let resp = ui.add(
-                                                        egui::TextEdit::singleline(&mut block.content)
-                                                            .id(egui::Id::new(block.id))
-                                                            .frame(false)
-                                                            .hint_text("Toggle heading...")
-                                                            .desired_width(width - 34.0),
+                                                    let res = editable_text(
+                                                        ui, egui::Id::new(block.id),
+                                                        &mut block.content, false, 14.5,
+                                                        "Toggle heading...", width - 34.0, pal,
+                                                        None, false, should_focus,
                                                     );
                                                     if should_focus {
-                                                        resp.request_focus();
                                                         self.focus_block_id = None;
                                                     }
-                                                    if resp.changed() {
+                                                    if res.changed {
                                                         changed = true;
+                                                    }
+                                                    if res.clicked_link.is_some() {
+                                                        clicked_link = res.clicked_link;
                                                     }
                                                 });
                                                 if !block.collapsed {
                                                     ui.horizontal(|ui| {
                                                         ui.add_space(20.0);
-                                                        if ui
-                                                            .add(
-                                                                egui::TextEdit::multiline(&mut block.extra)
-                                                                    .frame(false)
-                                                                    .desired_rows(2)
-                                                                    .hint_text("Toggle body...")
-                                                                    .desired_width(width - 34.0),
-                                                            )
-                                                            .changed()
-                                                        {
+                                                        let res = editable_text(
+                                                            ui,
+                                                            egui::Id::new((
+                                                                "toggle_body",
+                                                                block.id,
+                                                            )),
+                                                            &mut block.extra,
+                                                            true, 14.5, "Toggle body...",
+                                                            width - 34.0, pal, None, false,
+                                                            false,
+                                                        );
+                                                        if res.changed {
                                                             changed = true;
+                                                        }
+                                                        if res.clicked_link.is_some() {
+                                                            clicked_link = res.clicked_link;
                                                         }
                                                     });
                                                 }
                                             }
                                             BlockKind::Paragraph => {
-                                                let resp = ui.add(
-                                                    egui::TextEdit::multiline(&mut block.content)
-                                                        .id(egui::Id::new(block.id))
-                                                        .frame(false)
-                                                        .desired_rows(1)
-                                                        .hint_text("Type '/' for commands, or Markdown (# , - , [] , > )...")
-                                                        .desired_width(width),
+                                                let res = editable_text(
+                                                    ui, egui::Id::new(block.id), &mut block.content,
+                                                    true, 14.5,
+                                                    "Type '/' for commands, or Markdown (# , - , [] , > )...",
+                                                    width, pal, None, false, should_focus,
                                                 );
                                                 if should_focus {
-                                                    resp.request_focus();
                                                     self.focus_block_id = None;
                                                 }
-                                                if resp.changed() {
+                                                if res.changed {
                                                     changed = true;
-                                                    if let Some((new_kind, stripped)) =
-                                                        detect_markdown_shortcut(&block.content)
+                                                    if let Some((new_kind, stripped, checked)) =
+                                                        markdown::detect_markdown_shortcut_checked(
+                                                            &block.content,
+                                                        )
                                                     {
-                                                        actions.push(BlockAction::Convert(
-                                                            idx,
-                                                            new_kind,
-                                                            stripped,
-                                                        ));
+                                                        if new_kind == BlockKind::Todo {
+                                                            actions.push(
+                                                                BlockAction::ConvertTodo(
+                                                                    idx, stripped, checked,
+                                                                ),
+                                                            );
+                                                        } else {
+                                                            actions.push(BlockAction::Convert(
+                                                                idx,
+                                                                new_kind,
+                                                                stripped,
+                                                            ));
+                                                        }
                                                     }
                                                 }
 
                                                 // Inline Slash Command Menu
-                                                if block.content.starts_with('/') {
+                                                let is_editing = ui.memory(|m| {
+                                                    m.has_focus(egui::Id::new(block.id))
+                                                });
+                                                if is_editing && block.content.starts_with('/') {
                                                     let needle = block.content.trim().to_lowercase();
                                                     egui::Frame::new()
                                                         .fill(pal.surface_bg)
@@ -1366,12 +1661,22 @@ impl NotesApp {
                             }
 
                             ui.add_space(8.0);
-                            if ui.button("+ Add Block").clicked() {
-                                actions.push(BlockAction::InsertAfter(
-                                    block_count.saturating_sub(1),
-                                    BlockKind::Paragraph,
-                                ));
-                            }
+                            ui.horizontal(|ui| {
+                                if ui.button("+ Add Block").clicked() {
+                                    actions.push(BlockAction::InsertAfter(
+                                        block_count.saturating_sub(1),
+                                        BlockKind::Paragraph,
+                                    ));
+                                }
+                                if ui
+                                    .button("Copy Markdown")
+                                    .on_hover_text("Copy this page as Markdown text")
+                                    .clicked()
+                                {
+                                    ui.ctx().copy_text(page.to_markdown());
+                                    copied_markdown = true;
+                                }
+                            });
 
                             if changed {
                                 page.updated_at = Utc::now();
@@ -1445,10 +1750,20 @@ impl NotesApp {
                         {
                             page.blocks.remove(idx);
                         }
-                        BlockAction::Convert(idx, kind, content) if idx < page.blocks.len() => {
+                                                BlockAction::Convert(idx, kind, content) if idx < page.blocks.len() => {
                             let old_id = page.blocks[idx].id;
                             let mut nb = Block::new(kind, content);
                             nb.id = old_id;
+                            page.blocks[idx] = nb;
+                            self.focus_block_id = Some(old_id);
+                        }
+                        BlockAction::ConvertTodo(idx, content, checked)
+                            if idx < page.blocks.len() =>
+                        {
+                            let old_id = page.blocks[idx].id;
+                            let mut nb = Block::new(BlockKind::Todo, content);
+                            nb.id = old_id;
+                            nb.checked = checked;
                             page.blocks[idx] = nb;
                             self.focus_block_id = Some(old_id);
                         }
@@ -1460,18 +1775,38 @@ impl NotesApp {
             changed = true;
         }
 
+        if let Some(link) = clicked_link {
+            match link {
+                InlineLink::Wiki(title) => {
+                    if let Some(target) = self.ws.find_by_title(&title) {
+                        navigate_to = Some(target.id);
+                    } else {
+                        create_linked_page = Some(title);
+                    }
+                }
+                InlineLink::Url(url) => {
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(url));
+                }
+            }
+        }
+
         if let Some(target_id) = navigate_to {
             if is_primary {
                 self.select_page(target_id);
             } else {
                 self.secondary_page_id = Some(target_id);
+                self.schedule_save();
             }
         }
         if let Some(new_title) = create_linked_page {
             self.create_page(new_title, None);
         }
+        if copied_markdown {
+            self.status_message = "Copied Markdown to clipboard".into();
+        }
         if changed {
-            self.save();
+            self.mark_dirty();
         }
     }
 
@@ -1480,70 +1815,85 @@ impl NotesApp {
             return;
         }
         let mut open = self.cmd_palette_open;
-        let mut jump_to: Option<Uuid> = None;
-        let mut create_new: Option<String> = None;
+        let q = self.cmd_query.trim().to_lowercase();
+        let entries = self.palette_entries(&q);
 
+        let down = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+        let up = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+        let enter = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        if !entries.is_empty() {
+            if down {
+                self.cmd_selected = (self.cmd_selected + 1) % entries.len();
+            } else if up {
+                self.cmd_selected = (self.cmd_selected + entries.len() - 1) % entries.len();
+            }
+            if self.cmd_selected >= entries.len() {
+                self.cmd_selected = 0;
+            }
+        } else {
+            self.cmd_selected = 0;
+        }
+
+        let mut chosen: Option<PaletteAction> = None;
         egui::Window::new("Command Palette")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_TOP, [0.0, 80.0])
-            .fixed_size([440.0, 300.0])
+            .fixed_size([460.0, 340.0])
             .show(ctx, |ui| {
                 let resp = ui.add(
                     egui::TextEdit::singleline(&mut self.cmd_query)
-                        .hint_text("Jump to page or type a new page title...")
+                        .hint_text("Search notes, or type > for commands...")
                         .desired_width(f32::INFINITY),
                 );
                 if self.focus_cmd_input {
                     resp.request_focus();
                     self.focus_cmd_input = false;
                 }
-
-                ui.add_space(6.0);
-                let q = self.cmd_query.trim().to_lowercase();
-                let matches: Vec<(Uuid, String, String, Option<String>)> = self
-                    .ws
-                    .pages
-                    .iter()
-                    .filter(|p| {
-                        q.is_empty()
-                            || p.title.to_lowercase().contains(&q)
-                            || p.tags.iter().any(|t| t.to_lowercase().contains(&q))
-                            || p.blocks
-                                .iter()
-                                .any(|b| b.content.to_lowercase().contains(&q))
-                    })
-                    .map(|p| (p.id, p.icon.clone(), p.title.clone(), p.search_snippet(&q)))
-                    .collect();
-
-                if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    if let Some((first_id, _, _, _)) = matches.first() {
-                        jump_to = Some(*first_id);
-                    } else if !self.cmd_query.trim().is_empty() {
-                        create_new = Some(self.cmd_query.trim().to_string());
-                    }
+                if resp.changed() {
+                    self.cmd_selected = 0;
                 }
 
-                ScrollArea::vertical().max_height(220.0).show(ui, |ui| {
-                    for (id, icon, title, snippet) in &matches {
+                ui.add_space(6.0);
+                ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
+                    if entries.is_empty() {
+                        ui.label(RichText::new("No matches").small().weak());
+                    }
+                    for (i, entry) in entries.iter().enumerate() {
+                        let selected = i == self.cmd_selected;
                         if ui
-                            .selectable_label(self.active_page_id == *id, format!("{icon} {title}"))
+                            .selectable_label(selected, &entry.label)
+                            .on_hover_text(&entry.hint)
                             .clicked()
                         {
-                            jump_to = Some(*id);
+                            chosen = Some(entry.action.clone());
                         }
-                        if let Some(snippet) = snippet {
-                            ui.label(RichText::new(format!("    {snippet}")).small().weak());
+                        if let Some(snippet) = &entry.snippet {
+                            ui.label(
+                                RichText::new(format!("    {snippet}"))
+                                    .small()
+                                    .weak(),
+                            );
                         }
                     }
-                    if !self.cmd_query.trim().is_empty() {
+                    if self.cmd_query.trim().is_empty() {
                         ui.separator();
-                        if ui
-                            .button(format!("+ Create page \"{}\"", self.cmd_query.trim()))
-                            .clicked()
-                        {
-                            create_new = Some(self.cmd_query.trim().to_string());
+                        ui.label(
+                            RichText::new("Type a title to create a new page, or > for commands")
+                                .small()
+                                .weak(),
+                        );
+                    } else if !self.cmd_query.starts_with('>') {
+                        ui.separator();
+                        let create_label = format!(
+                            "+ Create page \"{}\"",
+                            self.cmd_query.trim()
+                        );
+                        if ui.button(create_label).clicked() {
+                            chosen = Some(PaletteAction::Create(
+                                self.cmd_query.trim().to_string(),
+                            ));
                         }
                     }
                 });
@@ -1552,14 +1902,239 @@ impl NotesApp {
         if !open {
             self.cmd_palette_open = false;
         }
-        if let Some(id) = jump_to {
-            self.select_page(id);
+        if chosen.is_none() && enter {
+            if let Some(entry) = entries.get(self.cmd_selected) {
+                chosen = Some(entry.action.clone());
+            } else if !self.cmd_query.trim().is_empty() && !self.cmd_query.starts_with('>') {
+                chosen = Some(PaletteAction::Create(self.cmd_query.trim().to_string()));
+            }
+        }
+
+        if let Some(action) = chosen {
             self.cmd_palette_open = false;
-        } else if let Some(title) = create_new {
-            self.create_page(title, None);
-            self.cmd_palette_open = false;
+            self.run_palette_action(ctx, action);
         }
     }
+
+    fn palette_entries(&self, q: &str) -> Vec<PaletteEntry> {
+        let commands_only = q.starts_with('>');
+        let needle = if commands_only {
+            q.trim_start_matches('>').trim()
+        } else {
+            q
+        };
+        let mut entries: Vec<PaletteEntry> = Vec::new();
+
+        if !commands_only {
+            for p in self.ws.pages.iter().filter(|p| p.matches_query(needle)) {
+                let title = if p.title.trim().is_empty() {
+                    "Untitled".to_string()
+                } else {
+                    p.title.clone()
+                };
+                entries.push(PaletteEntry {
+                    label: format!("{} {title}", p.icon),
+                    hint: "Open page".to_string(),
+                    snippet: p.search_snippet(needle),
+                    action: PaletteAction::Jump(p.id),
+                });
+            }
+        }
+
+        let commands: [(&str, &str, PaletteAction); 9] = [
+            ("New page", "Create a new page", PaletteAction::NewPage),
+            ("Import Markdown", "Import a .md file or pasted Markdown", PaletteAction::ImportMarkdown),
+            ("Export current page", "Export the open page to Markdown", PaletteAction::ExportPage),
+            ("Export all pages", "Export every page to Markdown", PaletteAction::ExportAll),
+            ("Toggle split view", "Show two pages side by side", PaletteAction::ToggleSplit),
+            ("Toggle sidebar", "Show or hide the sidebar", PaletteAction::ToggleSidebar),
+            ("Toggle theme", "Switch between dark and light mode", PaletteAction::ToggleTheme),
+            ("Undo", "Undo the last change", PaletteAction::Undo),
+            ("Keyboard shortcuts", "Show the shortcut list", PaletteAction::ShowShortcuts),
+        ];
+        let command_label = if commands_only { "" } else { "> " };
+        for (name, hint, action) in commands {
+            if name.to_lowercase().contains(needle) {
+                entries.push(PaletteEntry {
+                    label: format!("{command_label}{name}"),
+                    hint: hint.to_string(),
+                    snippet: None,
+                    action,
+                });
+            }
+        }
+
+        entries
+    }
+
+    fn run_palette_action(&mut self, ctx: &egui::Context, action: PaletteAction) {
+        match action {
+            PaletteAction::Jump(id) => {
+                self.select_page(id);
+                self.focus_block_id = None;
+            }
+            PaletteAction::Create(title) => {
+                self.create_page(title, None);
+            }
+            PaletteAction::NewPage => {
+                self.create_page("Untitled", None);
+            }
+            PaletteAction::ImportMarkdown => {
+                self.import_open = true;
+            }
+            PaletteAction::ExportPage => self.export_active_page(),
+            PaletteAction::ExportAll => self.export_all_pages(),
+            PaletteAction::ToggleSplit => self.toggle_split_view(),
+            PaletteAction::ToggleSidebar => self.toggle_sidebar(),
+            PaletteAction::ToggleTheme => self.toggle_theme(ctx),
+            PaletteAction::Undo => self.undo(ctx),
+            PaletteAction::ShowShortcuts => self.shortcuts_open = true,
+        }
+    }
+
+    fn render_import_dialog(&mut self, ctx: &egui::Context) {
+        if !self.import_open {
+            return;
+        }
+        let mut open = self.import_open;
+        let mut import_file = false;
+        let mut import_text = false;
+        let mut close = false;
+        egui::Window::new("Import Markdown")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(520.0)
+            .show(ctx, |ui| {
+                ui.label("Import a Markdown file from disk, or paste Markdown text. You can also drop .md files on the window.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label("File path:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.import_path)
+                            .hint_text("/home/me/note.md")
+                            .desired_width(320.0),
+                    );
+                    if ui.button("Import file").clicked() {
+                        import_file = true;
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label("Paste Markdown:");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.import_text)
+                        .hint_text("# My Note\n\n- item one\n- [ ] task")
+                        .desired_rows(10)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            !self.import_text.trim().is_empty(),
+                            egui::Button::new("Import pasted Markdown"),
+                        )
+                        .clicked()
+                    {
+                        import_text = true;
+                    }
+                    if ui.button("Close").clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        self.import_open = open && !close;
+        if import_file {
+            let path_text = self.import_path.trim().to_string();
+            if path_text.is_empty() {
+                self.status_message = "Enter a file path first".into();
+            } else {
+                self.import_markdown_file(&PathBuf::from(path_text));
+            }
+        }
+        if import_text {
+            let text = self.import_text.clone();
+            self.import_markdown_document(None, &text);
+        }
+    }
+
+    fn render_shortcuts_window(&mut self, ctx: &egui::Context) {
+        if !self.shortcuts_open {
+            return;
+        }
+        let mut open = self.shortcuts_open;
+        egui::Window::new("Keyboard shortcuts")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .default_width(420.0)
+            .show(ctx, |ui| {
+                egui::Grid::new("shortcuts_grid")
+                    .num_columns(2)
+                    .striped(true)
+                    .spacing([24.0, 7.0])
+                    .show(ui, |ui| {
+                        for (keys, what) in SHORTCUTS {
+                            ui.label(RichText::new(*keys).strong());
+                            ui.label(*what);
+                            ui.end_row();
+                        }
+                    });
+            });
+        self.shortcuts_open = open;
+    }
+}
+
+impl Drop for NotesApp {
+    fn drop(&mut self) {
+        if self.dirty_since.is_some() || self.workspace_changed {
+            self.save();
+        }
+    }
+}
+
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+K / Ctrl+F", "Open the command palette (search pages and commands)"),
+    ("Ctrl+N", "New page"),
+    ("Ctrl+S", "Save the workspace now"),
+    ("Ctrl+E", "Export the open page to Markdown"),
+    ("Ctrl+Shift+E", "Export all pages to Markdown"),
+    ("Ctrl+B", "Show or hide the sidebar"),
+    ("Ctrl+Shift+D", "Switch between dark and light mode"),
+    ("Ctrl+Z", "Undo"),
+    ("Ctrl+Shift+Z / Ctrl+Y", "Redo"),
+    ("F1", "Show this shortcut list"),
+    ("Ctrl+Enter", "Add the next line of the same block type"),
+    ("Enter", "Add the next item in a list or to-do"),
+    ("Backspace in empty block", "Remove the block"),
+    ("Click a block", "Edit the block source, including Markdown"),
+    ("Click outside a block", "Show the rendered Markdown"),
+];
+
+#[derive(Clone)]
+struct PaletteEntry {
+    label: String,
+    hint: String,
+    snippet: Option<String>,
+    action: PaletteAction,
+}
+
+#[derive(Clone)]
+enum PaletteAction {
+    Jump(Uuid),
+    Create(String),
+    NewPage,
+    ImportMarkdown,
+    ExportPage,
+    ExportAll,
+    ToggleSplit,
+    ToggleSidebar,
+    ToggleTheme,
+    Undo,
+    ShowShortcuts,
 }
 
 fn fit_row_title(ui: &egui::Ui, text: &str, max_width: f32) -> String {
@@ -1748,36 +2323,188 @@ fn mac_checkbox(ui: &mut egui::Ui, checked: &mut bool, pal: MacPalette) -> egui:
     response
 }
 
-fn detect_markdown_shortcut(text: &str) -> Option<(BlockKind, String)> {
-    if let Some(rest) = text.strip_prefix("# ") {
-        return Some((BlockKind::Heading1, rest.to_string()));
+fn command_shortcut(ctx: &egui::Context, mods: egui::Modifiers, key: egui::Key) -> bool {
+    ctx.input_mut(|i| i.consume_key(mods | egui::Modifiers::COMMAND, key))
+}
+
+struct EditableTextResult {
+    changed: bool,
+    clicked_link: Option<InlineLink>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn editable_text(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    text: &mut String,
+    multiline: bool,
+    font_size: f32,
+    hint: &str,
+    width: f32,
+    pal: MacPalette,
+    text_color: Option<Color32>,
+    strike: bool,
+    force_focus: bool,
+) -> EditableTextResult {
+    let focused = ui.memory(|m| m.has_focus(id));
+    let width = width.max(24.0);
+
+    if !focused && !force_focus && !text.is_empty() {
+        let color = text_color.unwrap_or(pal.text_primary);
+        let rich = rich_text_ui(ui, text, font_size, width, pal, color, strike, pal.accent);
+        let clicked_link = rich.clicked_link.clone();
+        if rich.response.clicked() && clicked_link.is_none() {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        return EditableTextResult {
+            changed: false,
+            clicked_link,
+        };
     }
-    if let Some(rest) = text.strip_prefix("## ") {
-        return Some((BlockKind::Heading2, rest.to_string()));
+
+    let mut widget = if multiline {
+        egui::TextEdit::multiline(text)
+            .id(id)
+            .frame(false)
+            .desired_rows(1)
+            .hint_text(hint)
+            .desired_width(width)
+            .font(FontId::proportional(font_size))
+    } else {
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .frame(false)
+            .hint_text(hint)
+            .desired_width(width)
+            .font(FontId::proportional(font_size))
+    };
+    if let Some(color) = text_color {
+        widget = widget.text_color(color);
     }
-    if let Some(rest) = text.strip_prefix("### ") {
-        return Some((BlockKind::Heading3, rest.to_string()));
+    let resp = ui.add(widget);
+    if force_focus && !focused {
+        resp.request_focus();
     }
-    if let Some(rest) = text.strip_prefix("- ") {
-        return Some((BlockKind::BulletedList, rest.to_string()));
+    EditableTextResult {
+        changed: resp.changed(),
+        clicked_link: None,
     }
-    if let Some(rest) = text.strip_prefix("[] ") {
-        return Some((BlockKind::Todo, rest.to_string()));
+}
+
+struct RichTextResponse {
+    response: egui::Response,
+    clicked_link: Option<InlineLink>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rich_text_ui(
+    ui: &mut egui::Ui,
+    text: &str,
+    font_size: f32,
+    wrap_width: f32,
+    pal: MacPalette,
+    base_color: Color32,
+    strike: bool,
+    link_color: Color32,
+) -> RichTextResponse {
+    let bold_family = egui::FontFamily::Name("bold".into());
+    let has_bold = ui.fonts(|f| f.families().contains(&bold_family));
+    let segments = markdown::parse_inline(text);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = wrap_width;
+    let mut ranges: Vec<(usize, usize, InlineLink)> = Vec::new();
+    let mut char_pos = 0usize;
+
+    for seg in &segments {
+        let is_link = seg.link.is_some();
+        let color = if is_link {
+            link_color
+        } else if seg.code {
+            pal.accent
+        } else if strike {
+            pal.text_secondary
+        } else if seg.bold && !has_bold && !seg.code {
+            ui.visuals().strong_text_color()
+        } else {
+            base_color
+        };
+        let family = if seg.code {
+            egui::FontFamily::Monospace
+        } else if seg.bold && has_bold {
+            bold_family.clone()
+        } else {
+            egui::FontFamily::Proportional
+        };
+        let size = if seg.code {
+            font_size * 0.92
+        } else {
+            font_size
+        };
+        let mut fmt = TextFormat {
+            font_id: FontId::new(size, family),
+            color,
+            italics: seg.italic,
+            background: if seg.code {
+                pal.code_bg
+            } else {
+                Color32::TRANSPARENT
+            },
+            ..Default::default()
+        };
+        if is_link {
+            fmt.underline = Stroke::new(1.0_f32, link_color);
+        }
+        if seg.strike || strike {
+            fmt.strikethrough = Stroke::new(1.0_f32, color);
+        }
+        let len = seg.text.chars().count();
+        if let Some(link) = &seg.link {
+            ranges.push((char_pos, char_pos + len, link.clone()));
+        }
+        job.append(&seg.text, 0.0, fmt);
+        char_pos += len;
     }
-    if let Some(rest) = text.strip_prefix("> ") {
-        return Some((BlockKind::Quote, rest.to_string()));
+
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let desired = galley.size().max(egui::vec2(1.0, 1.0));
+    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click());
+
+    let link_at = |pos: egui::Pos2| -> Option<InlineLink> {
+        if !rect.contains(pos) {
+            return None;
+        }
+        let cursor = galley.cursor_from_pos(pos - rect.min);
+        ranges
+            .iter()
+            .find(|(start, end, _)| cursor.ccursor.index >= *start && cursor.ccursor.index < *end)
+            .map(|(_, _, link)| link.clone())
+    };
+
+    let hover_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+    let hovered_link = hover_pos.and_then(link_at).is_some();
+    let clicked_link = if response.clicked() {
+        response.interact_pointer_pos().and_then(link_at)
+    } else {
+        None
+    };
+
+    if ui.is_rect_visible(rect) {
+        ui.painter().galley(rect.min, galley, base_color);
     }
-    if text == "---" {
-        return Some((BlockKind::Divider, String::new()));
+    let response = if hovered_link {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    };
+    RichTextResponse {
+        response,
+        clicked_link,
     }
-    if text == "```" {
-        return Some((BlockKind::Code, String::new()));
-    }
-    None
 }
 
 impl eframe::App for NotesApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_dropped_files(ctx);
         self.handle_shortcuts(ctx);
         self.render_top_bar(ctx);
         self.render_sidebar(ctx);
@@ -1795,6 +2522,7 @@ impl eframe::App for NotesApp {
                             .find_page(sec_id)
                             .map(|p| format!("{} {}", p.icon, p.title))
                             .unwrap_or_else(|| "Select page".into());
+                        let before = self.secondary_page_id;
                         egui::ComboBox::from_id_salt("secondary_page_picker")
                             .selected_text(sec_label)
                             .show_ui(ui, |ui| {
@@ -1806,6 +2534,9 @@ impl eframe::App for NotesApp {
                                     );
                                 }
                             });
+                        if self.secondary_page_id != before {
+                            self.schedule_save();
+                        }
                     });
                     cols[1].separator();
                     let sec_id = self.secondary_page_id.unwrap_or(self.active_page_id);
@@ -1817,5 +2548,8 @@ impl eframe::App for NotesApp {
         });
 
         self.render_command_palette(ctx);
+        self.render_import_dialog(ctx);
+        self.render_shortcuts_window(ctx);
+        self.commit_changes(ctx);
     }
 }

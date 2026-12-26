@@ -27,7 +27,7 @@ cargo test
 ## Guidelines
 
 - Keep changes focused and modular.
-- Add unit tests for new data model, parsing, or storage behavior in `src/model.rs` or `src/storage.rs`.
+- Add unit tests for new data model, parsing, or storage behavior in `src/model.rs`, `src/markdown.rs` or `src/storage.rs`.
 - Avoid introducing compiler warnings.
 - Update `README.md` if you add user-facing features or shortcuts.
 
