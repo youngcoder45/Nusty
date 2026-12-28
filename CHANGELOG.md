@@ -1,6 +1,6 @@
 # Release Notes
 
-## Unreleased
+## v1.3.0
 
 ### For Obsidian-style notes
 
