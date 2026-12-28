@@ -206,7 +206,7 @@ pub fn export_page_markdown_to(
 ) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
     let stem = safe_markdown_stem(&page.title);
-    let mut filename = format!("{stem}.md");
+    let mut filename = safe_markdown_filename(&page.title);
     let mut counter = 2u32;
     while used_names.contains(&filename.to_lowercase()) {
         filename = format!("{stem}-{counter}.md");
