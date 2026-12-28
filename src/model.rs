@@ -4,8 +4,9 @@ use uuid::Uuid;
 
 pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Default)]
 pub enum BlockKind {
+    #[default]
     Paragraph,
     Heading1,
     Heading2,
@@ -21,12 +22,6 @@ pub enum BlockKind {
     Code,
     Toggle,
     Divider,
-}
-
-impl Default for BlockKind {
-    fn default() -> Self {
-        Self::Paragraph
-    }
 }
 
 impl<'de> Deserialize<'de> for BlockKind {
@@ -118,10 +113,7 @@ impl BlockKind {
     }
 
     pub fn is_list_like(self) -> bool {
-        matches!(
-            self,
-            Self::BulletedList | Self::NumberedList | Self::Todo
-        )
+        matches!(self, Self::BulletedList | Self::NumberedList | Self::Todo)
     }
 }
 
@@ -235,10 +227,7 @@ impl Page {
     }
 
     pub fn matches_query(&self, query: &str) -> bool {
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .map(|t| t.to_lowercase())
-            .collect();
+        let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
         if terms.is_empty() {
             return true;
         }
@@ -248,14 +237,10 @@ impl Page {
     fn matches_term(&self, term: &str) -> bool {
         self.title.to_lowercase().contains(term)
             || self.tags.iter().any(|t| t.to_lowercase().contains(term))
-            || self
-                .aliases
-                .iter()
-                .any(|a| a.to_lowercase().contains(term))
+            || self.aliases.iter().any(|a| a.to_lowercase().contains(term))
             || self.blocks.iter().any(|b| {
                 b.content.to_lowercase().contains(term)
-                    || (b.kind != BlockKind::Code
-                        && b.extra.to_lowercase().contains(term))
+                    || (b.kind != BlockKind::Code && b.extra.to_lowercase().contains(term))
             })
     }
 
@@ -324,21 +309,13 @@ impl Page {
                 BlockKind::Heading4 => format!("#### {}", single_line(&block.content)),
                 BlockKind::Heading5 => format!("##### {}", single_line(&block.content)),
                 BlockKind::Heading6 => format!("###### {}", single_line(&block.content)),
-                BlockKind::BulletedList => {
-                    indent_list_item(&block.content, "- ", block.indent)
+                BlockKind::BulletedList => indent_list_item(&block.content, "- ", block.indent),
+                BlockKind::NumberedList => {
+                    indent_list_item(&block.content, &format!("{num_counter}. "), block.indent)
                 }
-                BlockKind::NumberedList => indent_list_item(
-                    &block.content,
-                    &format!("{num_counter}. "),
-                    block.indent,
-                ),
                 BlockKind::Todo => {
                     let mark = if block.checked { "x" } else { " " };
-                    indent_list_item(
-                        &block.content,
-                        &format!("- [{mark}] "),
-                        block.indent,
-                    )
+                    indent_list_item(&block.content, &format!("- [{mark}] "), block.indent)
                 }
                 BlockKind::Quote => quote_lines(&block.content),
                 BlockKind::Callout => {
@@ -408,10 +385,7 @@ impl Page {
 
     pub fn search_snippet(&self, query: &str) -> Option<String> {
         let full_q = query.trim().to_lowercase();
-        let terms: Vec<String> = query
-            .split_whitespace()
-            .map(|t| t.to_lowercase())
-            .collect();
+        let terms: Vec<String> = query.split_whitespace().map(|t| t.to_lowercase()).collect();
         if terms.is_empty() {
             return None;
         }
@@ -502,14 +476,10 @@ fn looks_like_block_start(trimmed: &str) -> bool {
         }
     }
     let compact: String = trimmed.chars().filter(|c| !c.is_whitespace()).collect();
-    if compact.len() >= 3
+    compact.len() >= 3
         && (compact.chars().all(|c| c == '-')
             || compact.chars().all(|c| c == '*')
             || compact.chars().all(|c| c == '_'))
-    {
-        return true;
-    }
-    false
 }
 
 /// Escape paragraph lines that would otherwise import as another block kind.
@@ -531,7 +501,9 @@ fn escape_paragraph(content: &str) -> String {
 
 fn yaml_scalar(value: &str) -> String {
     if value.is_empty()
-        || value.contains([':', '#', '[', ']', ',', '{', '}', '&', '*', '!', '|', '>', '\'', '"'])
+        || value.contains([
+            ':', '#', '[', ']', ',', '{', '}', '&', '*', '!', '|', '>', '\'', '"',
+        ])
     {
         format!("\"{}\"", value.replace('"', "\\\""))
     } else {
@@ -713,7 +685,10 @@ pub fn split_text_at_char(text: &str, char_index: usize) -> (String, String) {
         .nth(char_index)
         .map(|(i, _)| i)
         .unwrap_or(text.len());
-    (text[..byte_index].to_string(), text[byte_index..].to_string())
+    (
+        text[..byte_index].to_string(),
+        text[byte_index..].to_string(),
+    )
 }
 
 fn default_true() -> bool {
@@ -1068,7 +1043,12 @@ mod tests {
             let parsed = crate::markdown::markdown_to_page(Some(&page.title), &md);
             assert_eq!(parsed.title, page.title);
             assert_eq!(parsed.tags, page.tags);
-            assert_eq!(parsed.blocks.len(), page.blocks.len(), "page {}", page.title);
+            assert_eq!(
+                parsed.blocks.len(),
+                page.blocks.len(),
+                "page {}",
+                page.title
+            );
             for (a, b) in parsed.blocks.iter().zip(page.blocks.iter()) {
                 assert_eq!(a.kind, b.kind, "page {}", page.title);
                 assert_eq!(a.content, b.content, "page {}", page.title);
@@ -1104,7 +1084,10 @@ mod tests {
     #[test]
     fn export_search_snippet_handles_unicode() {
         let mut page = Page::new("Unicode", None);
-        page.blocks = vec![Block::new(BlockKind::Paragraph, "日本語のテキストと search term です")];
+        page.blocks = vec![Block::new(
+            BlockKind::Paragraph,
+            "日本語のテキストと search term です",
+        )];
         let snippet = page.search_snippet("SEARCH").expect("snippet");
         assert!(snippet.contains("search"));
     }
@@ -1156,25 +1139,18 @@ mod tests {
             BlockKind::Paragraph,
             "See [[Project Roadmap|the map]] and [[Project Roadmap#Q1|Q1]].",
         ));
-        page.blocks.push(Block::new(
-            BlockKind::Code,
-            "[[Project Roadmap]]",
-        ));
+        page.blocks
+            .push(Block::new(BlockKind::Code, "[[Project Roadmap]]"));
         ws.rename_page(roadmap_id, "New Roadmap");
         let renamed = ws.find_page(roadmap_id).unwrap();
         assert_eq!(renamed.title, "New Roadmap");
-        let links: Vec<String> = ws
-            .pages
-            .iter()
-            .flat_map(|p| p.wiki_links())
-            .collect();
+        let links: Vec<String> = ws.pages.iter().flat_map(|p| p.wiki_links()).collect();
         assert!(links.iter().any(|l| l == "New Roadmap"));
         assert!(!links.iter().any(|l| l == "Project Roadmap"));
         let code = renamed
             .blocks
             .iter()
-            .filter(|b| b.kind == BlockKind::Code)
-            .last()
+            .rfind(|b| b.kind == BlockKind::Code)
             .unwrap();
         assert_eq!(code.content, "[[Project Roadmap]]");
     }
@@ -1240,7 +1216,7 @@ mod tests {
             Block::new(BlockKind::Heading6, "Six"),
         ];
         let md = page.to_markdown();
-        assert!(md.contains("  - nested") == false || md.contains("- nested"));
+        assert!(md.contains("    - nested"));
         let parsed = crate::markdown::markdown_to_page(Some("Lists"), &md);
         assert_eq!(parsed.blocks.len(), 6);
         assert_eq!(parsed.blocks[1].indent, 2);
