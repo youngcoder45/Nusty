@@ -56,9 +56,19 @@ pub fn load_macos_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
 
     let sans_candidates = [
+        // Linux (Fedora, Debian/Ubuntu, Arch)
         "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Regular.ttf",
         "/usr/share/fonts/abattis-cantarell-fonts/Cantarell-Regular.otf",
         "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        // macOS
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+        "/Library/Fonts/Arial.ttf",
+        // Windows
+        "C:\\Windows\\Fonts\\segoeui.ttf",
+        "C:\\Windows\\Fonts\\arial.ttf",
     ];
     for path in sans_candidates {
         if Path::new(path).exists()
@@ -80,6 +90,13 @@ pub fn load_macos_fonts(ctx: &egui::Context) {
         "/usr/share/fonts/adwaita-sans-fonts/AdwaitaSans-Bold.ttf",
         "/usr/share/fonts/abattis-cantarell-fonts/Cantarell-Bold.otf",
         "/usr/share/fonts/google-droid-sans-fonts/DroidSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+        "/Library/Fonts/Arial Bold.ttf",
+        "C:\\Windows\\Fonts\\segoeuib.ttf",
+        "C:\\Windows\\Fonts\\arialbd.ttf",
     ];
     for path in bold_candidates {
         if Path::new(path).exists()
@@ -102,6 +119,12 @@ pub fn load_macos_fonts(ctx: &egui::Context) {
     let mono_candidates = [
         "/usr/share/fonts/adwaita-mono-fonts/AdwaitaMono-Regular.ttf",
         "/usr/share/fonts/google-noto/NotoSansMono-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+        "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        "/System/Library/Fonts/Supplemental/Andale Mono.ttf",
+        "/Library/Fonts/Andale Mono.ttf",
+        "C:\\Windows\\Fonts\\consola.ttf",
     ];
     for path in mono_candidates {
         if Path::new(path).exists()

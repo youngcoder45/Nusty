@@ -6,7 +6,7 @@ use crate::model::{Block, BlockKind, Page};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InlineLink {
-    Wiki(String),
+    Wiki { target: String },
     Url(String),
 }
 
@@ -83,51 +83,74 @@ pub fn parse_inline(text: &str) -> Vec<InlineSegment> {
             continue;
         }
 
-        // Inline code.
-        if c == '`'
-            && let Some(end) = find_char(&chars, i + 1, '`')
-        {
-            let code: String = chars[i + 1..end].iter().collect();
-            flush(&mut out, &mut buf, bold, italic, strike);
-            if !code.is_empty() {
-                merge_segment(
-                    &mut out,
-                    InlineSegment {
-                        text: code,
-                        bold,
-                        italic,
-                        code: true,
-                        strike,
-                        link: None,
-                    },
-                );
+        // Inline code. A run of N backticks closes only on another run of N.
+        if c == '`' {
+            let run = chars[i..].iter().take_while(|ch| **ch == '`').count();
+            if let Some(close_start) = find_backtick_run(&chars, i + run, run) {
+                let raw: String = chars[i + run..close_start].iter().collect();
+                let code = if raw.len() >= 2
+                    && raw.starts_with(' ')
+                    && raw.ends_with(' ')
+                    && raw.chars().any(|ch| ch != ' ')
+                {
+                    raw[1..raw.len() - 1].to_string()
+                } else {
+                    raw
+                };
+                flush(&mut out, &mut buf, bold, italic, strike);
+                if !code.is_empty() {
+                    merge_segment(
+                        &mut out,
+                        InlineSegment {
+                            text: code,
+                            bold,
+                            italic,
+                            code: true,
+                            strike,
+                            link: None,
+                        },
+                    );
+                }
+                i = close_start + run;
+                continue;
             }
-            i = end + 1;
-            continue;
         }
 
-        // Wiki-links: [[Page Title]]
+        // Wiki-links: [[Page Title]], [[Page Title|Alias]], [[Page#Heading]]
         if c == '['
             && i + 1 < chars.len()
             && chars[i + 1] == '['
             && let Some(end) = find_seq(&chars, i + 2, "]]")
         {
-            let target: String = chars[i + 2..end]
+            let inner: String = chars[i + 2..end]
                 .iter()
-                .collect::<String>()
+                .collect::<String>();
+            let (before_alias, alias) = match inner.split_once('|') {
+                Some((target, alias)) => (target, Some(alias)),
+                None => (inner.as_str(), None),
+            };
+            let target = before_alias
+                .split('#')
+                .next()
+                .unwrap_or("")
                 .trim()
                 .to_string();
+            let display = alias
+                .map(str::trim)
+                .filter(|a| !a.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| target.clone());
             flush(&mut out, &mut buf, bold, italic, strike);
             if !target.is_empty() {
                 merge_segment(
                     &mut out,
                     InlineSegment {
-                        text: target.clone(),
+                        text: display,
                         bold,
                         italic: false,
                         code: false,
                         strike,
-                        link: Some(InlineLink::Wiki(target)),
+                        link: Some(InlineLink::Wiki { target }),
                     },
                 );
             }
@@ -240,6 +263,23 @@ fn find_char(chars: &[char], from: usize, needle: char) -> Option<usize> {
     (from..chars.len()).find(|&i| chars[i] == needle)
 }
 
+/// Find the start of a run of exactly `run_len` backticks.
+fn find_backtick_run(chars: &[char], from: usize, run_len: usize) -> Option<usize> {
+    let mut i = from;
+    while i < chars.len() {
+        if chars[i] == '`' {
+            let len = chars[i..].iter().take_while(|c| **c == '`').count();
+            if len == run_len {
+                return Some(i);
+            }
+            i += len;
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
 fn find_seq(chars: &[char], from: usize, needle: &str) -> Option<usize> {
     let needle: Vec<char> = needle.chars().collect();
     if needle.is_empty() || chars.len() < needle.len() {
@@ -256,19 +296,75 @@ fn find_seq(chars: &[char], from: usize, needle: &str) -> Option<usize> {
 }
 
 fn parse_md_link(chars: &[char], start: usize) -> Option<(String, String, usize)> {
-    let close_label = find_char(chars, start + 1, ']')?;
+    // Find the closing bracket, skipping backslash-escaped characters.
+    let mut j = start + 1;
+    let mut close_label = None;
+    while j < chars.len() {
+        if chars[j] == '\\' {
+            j += 2;
+            continue;
+        }
+        if chars[j] == ']' {
+            close_label = Some(j);
+            break;
+        }
+        if chars[j] == '\n' {
+            return None;
+        }
+        j += 1;
+    }
+    let close_label = close_label?;
     if chars.get(close_label + 1) != Some(&'(') {
         return None;
     }
-    let close_url = find_char(chars, close_label + 2, ')')?;
+    // Allow balanced parentheses inside the URL, for example Wikipedia links.
+    let mut depth = 1usize;
+    let mut k = close_label + 2;
+    let mut close_url = None;
+    while k < chars.len() {
+        match chars[k] {
+            '\\' => {
+                k += 2;
+                continue;
+            }
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close_url = Some(k);
+                    break;
+                }
+            }
+            '\n' => return None,
+            _ => {}
+        }
+        k += 1;
+    }
+    let close_url = close_url?;
     let label: String = chars[start + 1..close_label].iter().collect();
     let url: String = chars[close_label + 2..close_url].iter().collect();
+    let label = label.replace("\\[", "[").replace("\\]", "]");
+    let url = url.replace("\\)", ")").replace("\\(", "(");
     let label = label.trim().to_string();
     let url = url.trim().to_string();
     if label.is_empty() || url.is_empty() || url.contains('\n') {
         return None;
     }
     Some((label, url, close_url + 1))
+}
+
+/// Remove a leading backslash used by the exporter to keep a paragraph line
+/// from looking like a block start.
+fn unescape_block_line(line: &str) -> String {
+    let trimmed = line.trim_start();
+    if let Some(rest) = trimmed.strip_prefix('\\')
+        && !rest.trim().is_empty()
+        && starts_block(rest)
+    {
+        let indent_len = line.len() - trimmed.len();
+        return format!("{}{}", &line[..indent_len], rest);
+    }
+    line.to_string()
 }
 
 /// Detect a Markdown block prefix typed in a paragraph block.
@@ -283,7 +379,16 @@ pub fn detect_markdown_shortcut(text: &str) -> Option<(BlockKind, String)> {
     if let Some(rest) = text.strip_prefix("### ") {
         return Some((BlockKind::Heading3, rest.to_string()));
     }
-    if text == "```" {
+    if let Some(rest) = text.strip_prefix("#### ") {
+        return Some((BlockKind::Heading4, rest.to_string()));
+    }
+    if let Some(rest) = text.strip_prefix("##### ") {
+        return Some((BlockKind::Heading5, rest.to_string()));
+    }
+    if let Some(rest) = text.strip_prefix("###### ") {
+        return Some((BlockKind::Heading6, rest.to_string()));
+    }
+    if text == "```" || text == "~~~" {
         return Some((BlockKind::Code, String::new()));
     }
     if text == "---" || text == "***" || text == "___" {
@@ -385,12 +490,48 @@ fn is_divider_line(trimmed: &str) -> bool {
             || compact.chars().all(|c| c == '_'))
 }
 
+/// Parse an opening code fence: three or more backticks or tildes.
+/// Returns the fence character, its length, and the info string (language).
+fn parse_fence_open(trimmed: &str) -> Option<(char, usize, String)> {
+    let first = trimmed.chars().next()?;
+    if first != '`' && first != '~' {
+        return None;
+    }
+    let run = trimmed.chars().take_while(|c| *c == first).count();
+    if run < 3 {
+        return None;
+    }
+    let info = trimmed[run..].trim().to_string();
+    if first == '`' && info.contains('`') {
+        return None;
+    }
+    Some((first, run, info))
+}
+
+fn is_fence_close(line: &str, fence_char: char, fence_len: usize) -> bool {
+    let trimmed = line.trim_start();
+    let run = trimmed.chars().take_while(|c| *c == fence_char).count();
+    run >= fence_len && trimmed[run..].trim().is_empty()
+}
+
+fn leading_indent_level(line: &str) -> u8 {
+    let mut spaces = 0usize;
+    for ch in line.chars() {
+        match ch {
+            ' ' => spaces += 1,
+            '\t' => spaces += 2,
+            _ => break,
+        }
+    }
+    ((spaces / 2).min(6)) as u8
+}
+
 fn starts_block(trimmed: &str) -> bool {
     if trimmed.is_empty() {
         return true;
     }
-    trimmed.starts_with("```")
-        || trimmed.starts_with("<details")
+    parse_fence_open(trimmed).is_some()
+        || trimmed.to_lowercase().starts_with("<details")
         || parse_heading(trimmed).is_some()
         || is_divider_line(trimmed)
         || parse_todo(trimmed).is_some()
@@ -402,6 +543,22 @@ fn starts_block(trimmed: &str) -> bool {
 }
 
 fn parse_callout_line(text: &str) -> Option<(String, String)> {
+    // Obsidian callout: > [!NOTE] Optional title
+    if let Some(rest) = text.strip_prefix("[!") {
+        let close = rest.find(']')?;
+        let kind = rest[..close].trim();
+        if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            return None;
+        }
+        let title = rest[close + 1..].trim();
+        let label = if title.is_empty() {
+            capitalize_type(kind)
+        } else {
+            title.to_string()
+        };
+        return Some((label, String::new()));
+    }
+    // Legacy Nusty callout: > **Label:** body
     let rest = text.strip_prefix("**")?;
     let idx = rest.find(":**")?;
     let label = rest[..idx].trim();
@@ -410,6 +567,110 @@ fn parse_callout_line(text: &str) -> Option<(String, String)> {
     }
     let after = rest[idx + 3..].trim_start();
     Some((label.to_string(), after.to_string()))
+}
+
+fn capitalize_type(raw: &str) -> String {
+    let raw = raw.trim();
+    let mut chars = raw.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str().to_lowercase()),
+        None => "Note".to_string(),
+    }
+}
+
+fn parse_front_matter(input: &str) -> (FrontMatter, &str) {
+    let mut fm = FrontMatter::default();
+    let first_line = input.lines().next().unwrap_or("");
+    if first_line.trim() != "---" {
+        return (fm, input);
+    }
+    let mut fm_lines: Vec<&str> = Vec::new();
+    let mut body_start: Option<usize> = None;
+    let mut byte = 0usize;
+    for (idx, line) in input.split_inclusive('\n').enumerate() {
+        byte += line.len();
+        if idx == 0 {
+            continue;
+        }
+        let trimmed = line.trim();
+        if trimmed == "---" || trimmed == "..." {
+            body_start = Some(byte);
+            break;
+        }
+        if !trimmed.is_empty() && !trimmed.contains(':') {
+            // Not front matter (for example a document that starts with a divider).
+            return (FrontMatter::default(), input);
+        }
+        fm_lines.push(trimmed);
+    }
+    let Some(body_start) = body_start else {
+        return (FrontMatter::default(), input);
+    };
+    fm.present = true;
+    for line in fm_lines {
+        if let Some((key, value)) = line.split_once(':') {
+            let key = key.trim().to_lowercase();
+            let value = value.trim();
+            match key.as_str() {
+                "title" => fm.title = Some(unquote_yaml(value)),
+                "tags" => fm.tags = parse_yaml_list(value),
+                "aliases" | "alias" => fm.aliases = parse_yaml_list(value),
+                _ => {}
+            }
+        }
+    }
+    (fm, &input[body_start..])
+}
+
+fn unquote_yaml(value: &str) -> String {
+    let value = value.trim();
+    if value.len() >= 2
+        && ((value.starts_with('"') && value.ends_with('"'))
+            || (value.starts_with('\'') && value.ends_with('\'')))
+    {
+        value[1..value.len() - 1]
+            .replace("\\\"", "\"")
+            .replace("\\'", "'")
+    } else {
+        value.to_string()
+    }
+}
+
+fn parse_yaml_list(value: &str) -> Vec<String> {
+    let value = value.trim();
+    let inner = value
+        .strip_prefix('[')
+        .and_then(|v| v.strip_suffix(']'))
+        .unwrap_or(value);
+    inner
+        .split(',')
+        .map(|item| unquote_yaml(item.trim()))
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+#[derive(Default, Debug)]
+struct FrontMatter {
+    present: bool,
+    title: Option<String>,
+    tags: Vec<String>,
+    aliases: Vec<String>,
+}
+
+fn collect_item_continuation(lines: &[&str], i: &mut usize, mut content: String) -> String {
+    while *i < lines.len() {
+        let line = lines[*i];
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || starts_block(trimmed) {
+            break;
+        }
+        if !content.is_empty() {
+            content.push('\n');
+        }
+        content.push_str(trimmed.trim_end());
+        *i += 1;
+    }
+    content
 }
 
 /// Parse a Markdown document into blocks.
@@ -428,12 +689,11 @@ pub fn markdown_to_blocks(input: &str) -> Vec<Block> {
             continue;
         }
 
-        // Fenced code block.
-        if let Some(lang) = trimmed.strip_prefix("```") {
-            let lang = lang.trim().to_string();
+        // Fenced code block (backticks or tildes, 3+ chars, matching length).
+        if let Some((fence_char, fence_len, lang)) = parse_fence_open(trimmed) {
             i += 1;
             let mut body: Vec<&str> = Vec::new();
-            while i < lines.len() && !lines[i].trim_start().starts_with("```") {
+            while i < lines.len() && !is_fence_close(lines[i], fence_char, fence_len) {
                 body.push(lines[i]);
                 i += 1;
             }
@@ -474,12 +734,15 @@ pub fn markdown_to_blocks(input: &str) -> Vec<Block> {
             continue;
         }
 
-        // Heading.
+        // Heading (H1-H6).
         if let Some((level, content)) = parse_heading(trimmed) {
             let kind = match level {
                 1 => BlockKind::Heading1,
                 2 => BlockKind::Heading2,
-                _ => BlockKind::Heading3,
+                3 => BlockKind::Heading3,
+                4 => BlockKind::Heading4,
+                5 => BlockKind::Heading5,
+                _ => BlockKind::Heading6,
             };
             blocks.push(Block::new(kind, content));
             i += 1;
@@ -495,24 +758,35 @@ pub fn markdown_to_blocks(input: &str) -> Vec<Block> {
 
         // To-do item.
         if let Some((checked, content)) = parse_todo(trimmed) {
+            let indent = leading_indent_level(line);
+            i += 1;
+            let content = collect_item_continuation(&lines, &mut i, content);
             let mut block = Block::new(BlockKind::Todo, content);
             block.checked = checked;
+            block.indent = indent;
             blocks.push(block);
-            i += 1;
             continue;
         }
 
         // Bulleted list item.
         if let Some(content) = parse_bullet(trimmed) {
-            blocks.push(Block::new(BlockKind::BulletedList, content));
+            let indent = leading_indent_level(line);
             i += 1;
+            let content = collect_item_continuation(&lines, &mut i, content);
+            let mut block = Block::new(BlockKind::BulletedList, content);
+            block.indent = indent;
+            blocks.push(block);
             continue;
         }
 
         // Numbered list item.
         if let Some(content) = parse_numbered(trimmed) {
-            blocks.push(Block::new(BlockKind::NumberedList, content));
+            let indent = leading_indent_level(line);
             i += 1;
+            let content = collect_item_continuation(&lines, &mut i, content);
+            let mut block = Block::new(BlockKind::NumberedList, content);
+            block.indent = indent;
+            blocks.push(block);
             continue;
         }
 
@@ -532,14 +806,13 @@ pub fn markdown_to_blocks(input: &str) -> Vec<Block> {
             let joined = quote_lines.join("\n");
             let first_line = quote_lines.first().cloned().unwrap_or_default();
             if let Some((label, first_body)) = parse_callout_line(&first_line) {
-                let mut content = first_body;
-                if quote_lines.len() > 1 {
-                    if !content.is_empty() {
-                        content.push('\n');
-                    }
-                    content.push_str(&quote_lines[1..].join("\n"));
+                let mut body_parts: Vec<String> = Vec::new();
+                if !first_body.is_empty() {
+                    body_parts.push(first_body);
                 }
-                let mut block = Block::new(BlockKind::Callout, content.trim_end().to_string());
+                body_parts.extend(quote_lines[1..].iter().cloned());
+                let content = body_parts.join("\n").trim_end().to_string();
+                let mut block = Block::new(BlockKind::Callout, content);
                 block.extra = label;
                 blocks.push(block);
             } else {
@@ -549,13 +822,13 @@ pub fn markdown_to_blocks(input: &str) -> Vec<Block> {
         }
 
         // Paragraph: collect lines until a blank line or a new block starts.
-        let mut para: Vec<&str> = Vec::new();
+        let mut para: Vec<String> = Vec::new();
         while i < lines.len() {
             let t = lines[i].trim_start();
             if t.is_empty() || (!para.is_empty() && starts_block(t)) {
                 break;
             }
-            para.push(lines[i].trim_end());
+            para.push(unescape_block_line(lines[i].trim_end()));
             i += 1;
         }
         if !para.is_empty() {
@@ -595,24 +868,34 @@ fn extract_tag(text: &str, tag: &str) -> Option<String> {
 
 /// Build a page from a Markdown document.
 ///
-/// If `title` is `None` and the document starts with a `# Heading 1`,
-/// that heading becomes the page title. A leading `Tags: a, b` line is
-/// restored into page tags so export and import round-trip.
+/// Reads YAML front matter (`title`, `tags`, `aliases`) when present. If the
+/// document starts with a `# Heading 1`, that heading becomes the title unless
+/// front matter already has a different title. A legacy leading
+/// `Tags: a, b` line is still accepted for old exports.
 pub fn markdown_to_page(title: Option<&str>, input: &str) -> Page {
     let normalized = input.replace("\r\n", "\n").replace('\r', "\n");
-    let mut blocks = markdown_to_blocks(&normalized);
+    let (fm, body) = parse_front_matter(&normalized);
+    let mut blocks = markdown_to_blocks(body);
 
     let explicit = title.map(str::trim).filter(|t| !t.is_empty());
-    let mut page_title = explicit.unwrap_or("Untitled").to_string();
+    let fm_title = fm
+        .title
+        .clone()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty());
+    let mut page_title = fm_title
+        .clone()
+        .or_else(|| explicit.map(str::to_string))
+        .unwrap_or_else(|| "Untitled".to_string());
 
     if let Some(first) = blocks.first()
         && first.kind == BlockKind::Heading1
     {
         let heading = first.content.trim().to_string();
         if !heading.is_empty() {
-            let use_heading = match explicit {
-                None => true,
+            let use_heading = match fm_title.as_deref() {
                 Some(t) => heading.eq_ignore_ascii_case(t),
+                None => true,
             };
             if use_heading {
                 page_title = heading;
@@ -621,8 +904,10 @@ pub fn markdown_to_page(title: Option<&str>, input: &str) -> Page {
         }
     }
 
-    let mut tags: Vec<String> = Vec::new();
-    if let Some(first) = blocks.first()
+    let mut tags: Vec<String> = fm.tags;
+    if !fm.present
+        && tags.is_empty()
+        && let Some(first) = blocks.first()
         && first.kind == BlockKind::Paragraph
         && let Some(rest) = first.content.trim().strip_prefix("Tags:")
         && !rest.contains('\n')
@@ -635,12 +920,15 @@ pub fn markdown_to_page(title: Option<&str>, input: &str) -> Page {
         blocks.remove(0);
     }
 
+    let aliases = fm.aliases;
+
     if blocks.is_empty() {
         blocks.push(Block::new(BlockKind::Paragraph, ""));
     }
 
     let mut page = Page::new(page_title, None);
     page.tags = tags;
+    page.aliases = aliases;
     page.blocks = blocks;
     page
 }
@@ -662,7 +950,7 @@ mod tests {
     fn inline_wiki_and_url_links() {
         let segs = parse_inline("See [[Daily Notes]] and [Rust](https://rust-lang.org).");
         assert!(segs.iter().any(|s| {
-            matches!(&s.link, Some(InlineLink::Wiki(t)) if t == "Daily Notes")
+            matches!(&s.link, Some(InlineLink::Wiki { target: t }) if t == "Daily Notes")
                 && s.text == "Daily Notes"
         }));
         assert!(segs.iter().any(|s| {
@@ -769,10 +1057,79 @@ mod tests {
     }
 
     #[test]
-    fn markdown_to_page_keeps_explicit_title() {
+    fn markdown_to_page_prefers_first_heading_over_filename_stem() {
         let page = markdown_to_page(Some("File Name"), "# Other Title\n\nBody");
-        assert_eq!(page.title, "File Name");
-        assert_eq!(page.blocks[0].kind, BlockKind::Heading1);
+        assert_eq!(page.title, "Other Title");
+        assert_eq!(page.blocks.len(), 1);
+        assert_eq!(page.blocks[0].kind, BlockKind::Paragraph);
+        assert_eq!(page.blocks[0].content, "Body");
+    }
+
+    #[test]
+    fn front_matter_title_tags_aliases_round_trip() {
+        let md = "---\ntitle: My Note\ntags: [rust, notes]\naliases: [alias one, second]\n---\n\n# My Note\n\nBody";
+        let page = markdown_to_page(Some("My_Note"), md);
+        assert_eq!(page.title, "My Note");
+        assert_eq!(page.tags, vec!["rust", "notes"]);
+        assert_eq!(page.aliases, vec!["alias one", "second"]);
+        assert_eq!(page.blocks.len(), 1);
+        assert_eq!(page.blocks[0].content, "Body");
+    }
+
+    #[test]
+    fn four_backtick_and_tilde_fences_round_trip() {
+        let mut page = crate::model::Page::new("Code", None);
+        let mut code = crate::model::Block::new(BlockKind::Code, "```\ninner\n```");
+        code.extra = "md".into();
+        page.blocks = vec![code];
+        let md = page.to_markdown();
+        let parsed = markdown_to_page(Some("Code"), &md);
+        assert_eq!(parsed.blocks.len(), 1);
+        assert_eq!(parsed.blocks[0].kind, BlockKind::Code);
+        assert_eq!(parsed.blocks[0].content, "```\ninner\n```");
+        assert_eq!(parsed.blocks[0].extra, "md");
+
+        let blocks = markdown_to_blocks("~~~python\nprint(1)\n~~~\n");
+        assert_eq!(blocks[0].kind, BlockKind::Code);
+        assert_eq!(blocks[0].extra, "python");
+        assert_eq!(blocks[0].content, "print(1)");
+    }
+
+    #[test]
+    fn obsidian_callout_and_h4_to_h6_parse() {
+        let md = "> [!WARNING]\n> Be careful\n\n#### Four\n##### Five\n###### Six";
+        let blocks = markdown_to_blocks(md);
+        assert_eq!(blocks[0].kind, BlockKind::Callout);
+        assert_eq!(blocks[0].extra, "Warning");
+        assert_eq!(blocks[0].content, "Be careful");
+        assert_eq!(blocks[1].kind, BlockKind::Heading4);
+        assert_eq!(blocks[2].kind, BlockKind::Heading5);
+        assert_eq!(blocks[3].kind, BlockKind::Heading6);
+    }
+
+    #[test]
+    fn nested_lists_keep_indent_and_continuation_lines() {
+        let md = "- top\n  - nested\n    - deep\n  continuation line";
+        let blocks = markdown_to_blocks(md);
+        assert_eq!(blocks.len(), 3);
+        assert_eq!(blocks[0].indent, 0);
+        assert_eq!(blocks[1].indent, 1);
+        assert_eq!(blocks[2].indent, 2);
+        assert_eq!(blocks[2].content, "deep\ncontinuation line");
+        assert_eq!(blocks[2].kind, BlockKind::BulletedList);
+    }
+
+    #[test]
+    fn wiki_links_support_alias_and_heading_target() {
+        let segs = parse_inline("See [[Page|Alias]] and [[Other#Head|Label]].");
+        assert!(segs.iter().any(|s| {
+            matches!(&s.link, Some(InlineLink::Wiki { target }) if target == "Page")
+                && s.text == "Alias"
+        }));
+        assert!(segs.iter().any(|s| {
+            matches!(&s.link, Some(InlineLink::Wiki { target }) if target == "Other")
+                && s.text == "Label"
+        }));
     }
 
     #[test]

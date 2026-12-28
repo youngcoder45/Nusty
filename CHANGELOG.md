@@ -1,5 +1,28 @@
 # Release Notes
 
+## Unreleased
+
+### For Obsidian-style notes
+
+- Export and import YAML front matter (`title`, `tags`, `aliases`). Old `Tags:` exports still import.
+- Support H4–H6 headings, nested lists (indent field, `Tab` / `Shift+Tab`, indented Markdown) and Obsidian callouts (`> [!NOTE]`). The old callout syntax still imports.
+- Wiki-link aliases and heading targets (`[[Page|Alias]]`, `[[Page#Heading]]`) work in display, links and backlinks. Renaming a page updates links across the workspace.
+- Backlinks now ignore code blocks and inline code.
+- Code fences accept 3+ backticks or tildes with matching length, so code that contains ```` ``` ```` round-trips.
+- Search requires all words, skips code block language names, returns title/tag snippets and slices snippets safely for Unicode text.
+
+### Safety and fixes
+
+- `Enter` now splits the block at the cursor (also for lists and to-dos). Empty blocks still behave as before.
+- Saving uses unique temp files, renames directly and syncs the parent folder on Unix. Save errors stay visible and retry with backoff instead of showing "Saving..." forever.
+- A corrupt workspace now opens a recovery dialog instead of silently replacing the file on the first edit. Backup names are unique.
+- Split view no longer puts the same page in both panes and salts widget IDs per pane.
+- Exports avoid duplicate overwrites, cap file names at 80 characters and handle Windows reserved names. Import files are limited to 5 MB.
+- Only `http`, `https` and `mailto` links open from the app.
+- Old workspaces with missing fields or unknown block kinds load without failing; schema version and parent repair run on load.
+- Font loading now looks in Linux, macOS and Windows font folders.
+- Markdown and README claims now match the supported subset. See `docs/markdown.md`.
+
 ## v1.2.0
 
 ### New
