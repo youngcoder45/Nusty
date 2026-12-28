@@ -61,17 +61,14 @@ pub fn parse_inline(text: &str) -> Vec<InlineSegment> {
     let mut strike = false;
     let mut i = 0;
 
-    let flush = |out: &mut Vec<InlineSegment>,
-                 buf: &mut String,
-                 bold: bool,
-                 italic: bool,
-                 strike: bool| {
-        if buf.is_empty() {
-            return;
-        }
-        let seg = InlineSegment::plain(std::mem::take(buf), bold, italic, strike);
-        merge_segment(out, seg);
-    };
+    let flush =
+        |out: &mut Vec<InlineSegment>, buf: &mut String, bold: bool, italic: bool, strike: bool| {
+            if buf.is_empty() {
+                return;
+            }
+            let seg = InlineSegment::plain(std::mem::take(buf), bold, italic, strike);
+            merge_segment(out, seg);
+        };
 
     while i < chars.len() {
         let c = chars[i];
@@ -122,9 +119,7 @@ pub fn parse_inline(text: &str) -> Vec<InlineSegment> {
             && chars[i + 1] == '['
             && let Some(end) = find_seq(&chars, i + 2, "]]")
         {
-            let inner: String = chars[i + 2..end]
-                .iter()
-                .collect::<String>();
+            let inner: String = chars[i + 2..end].iter().collect::<String>();
             let (before_alias, alias) = match inner.split_once('|') {
                 Some((target, alias)) => (target, Some(alias)),
                 None => (inner.as_str(), None),
@@ -547,7 +542,11 @@ fn parse_callout_line(text: &str) -> Option<(String, String)> {
     if let Some(rest) = text.strip_prefix("[!") {
         let close = rest.find(']')?;
         let kind = rest[..close].trim();
-        if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        if kind.is_empty()
+            || !kind
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
             return None;
         }
         let title = rest[close + 1..].trim();
@@ -978,18 +977,54 @@ mod tests {
 
     #[test]
     fn markdown_shortcuts_detected() {
-        assert_eq!(detect_markdown_shortcut("# Title"), Some((BlockKind::Heading1, "Title".into())));
-        assert_eq!(detect_markdown_shortcut("## Sub"), Some((BlockKind::Heading2, "Sub".into())));
-        assert_eq!(detect_markdown_shortcut("### Small"), Some((BlockKind::Heading3, "Small".into())));
-        assert_eq!(detect_markdown_shortcut("- item"), Some((BlockKind::BulletedList, "item".into())));
-        assert_eq!(detect_markdown_shortcut("* item"), Some((BlockKind::BulletedList, "item".into())));
-        assert_eq!(detect_markdown_shortcut("1. first"), Some((BlockKind::NumberedList, "first".into())));
-        assert_eq!(detect_markdown_shortcut("> quote"), Some((BlockKind::Quote, "quote".into())));
-        assert_eq!(detect_markdown_shortcut("---"), Some((BlockKind::Divider, String::new())));
-        assert_eq!(detect_markdown_shortcut("```"), Some((BlockKind::Code, String::new())));
-        assert_eq!(detect_markdown_shortcut("[] task"), Some((BlockKind::Todo, "task".into())));
-        assert_eq!(detect_markdown_shortcut_checked("[x] done"), Some((BlockKind::Todo, "done".into(), true)));
-        assert_eq!(detect_markdown_shortcut("- [ ] task"), Some((BlockKind::Todo, "task".into())));
+        assert_eq!(
+            detect_markdown_shortcut("# Title"),
+            Some((BlockKind::Heading1, "Title".into()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("## Sub"),
+            Some((BlockKind::Heading2, "Sub".into()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("### Small"),
+            Some((BlockKind::Heading3, "Small".into()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("- item"),
+            Some((BlockKind::BulletedList, "item".into()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("* item"),
+            Some((BlockKind::BulletedList, "item".into()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("1. first"),
+            Some((BlockKind::NumberedList, "first".into()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("> quote"),
+            Some((BlockKind::Quote, "quote".into()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("---"),
+            Some((BlockKind::Divider, String::new()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("```"),
+            Some((BlockKind::Code, String::new()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("[] task"),
+            Some((BlockKind::Todo, "task".into()))
+        );
+        assert_eq!(
+            detect_markdown_shortcut_checked("[x] done"),
+            Some((BlockKind::Todo, "done".into(), true))
+        );
+        assert_eq!(
+            detect_markdown_shortcut("- [ ] task"),
+            Some((BlockKind::Todo, "task".into()))
+        );
         assert_eq!(detect_markdown_shortcut("normal text"), None);
         assert_eq!(detect_markdown_shortcut("2 * 3"), None);
     }

@@ -4,8 +4,7 @@ use std::time::{Duration, Instant};
 
 use chrono::Utc;
 use eframe::egui::{
-    self, Color32, CornerRadius, FontId, RichText, ScrollArea, Stroke, TextFormat,
-    text::LayoutJob,
+    self, Color32, CornerRadius, FontId, RichText, ScrollArea, Stroke, TextFormat, text::LayoutJob,
 };
 use uuid::Uuid;
 
@@ -105,9 +104,13 @@ impl NotesApp {
                     None,
                     None,
                 ),
-                Ok((w, false)) => {
-                    (w, format!("Loaded {}", ws_path.display()), false, None, None)
-                }
+                Ok((w, false)) => (
+                    w,
+                    format!("Loaded {}", ws_path.display()),
+                    false,
+                    None,
+                    None,
+                ),
                 Err(err) => (
                     Workspace::seed_welcome_workspace(),
                     "Workspace needs recovery".to_string(),
@@ -837,12 +840,8 @@ impl NotesApp {
                         } else {
                             (self.status_message.as_str(), pal.text_secondary)
                         };
-                        ui.label(
-                            RichText::new(status)
-                                .small()
-                                .color(status_color),
-                        )
-                        .on_hover_text(status);
+                        ui.label(RichText::new(status).small().color(status_color))
+                            .on_hover_text(status);
                     });
                 });
             });
@@ -2114,11 +2113,7 @@ impl NotesApp {
                             chosen = Some(entry.action.clone());
                         }
                         if let Some(snippet) = &entry.snippet {
-                            ui.label(
-                                RichText::new(format!("    {snippet}"))
-                                    .small()
-                                    .weak(),
-                            );
+                            ui.label(RichText::new(format!("    {snippet}")).small().weak());
                         }
                     }
                     if self.cmd_query.trim().is_empty() {
@@ -2130,14 +2125,9 @@ impl NotesApp {
                         );
                     } else if !self.cmd_query.starts_with('>') {
                         ui.separator();
-                        let create_label = format!(
-                            "+ Create page \"{}\"",
-                            self.cmd_query.trim()
-                        );
+                        let create_label = format!("+ Create page \"{}\"", self.cmd_query.trim());
                         if ui.button(create_label).clicked() {
-                            chosen = Some(PaletteAction::Create(
-                                self.cmd_query.trim().to_string(),
-                            ));
+                            chosen = Some(PaletteAction::Create(self.cmd_query.trim().to_string()));
                         }
                     }
                 });
@@ -2187,16 +2177,48 @@ impl NotesApp {
 
         let commands: [(&str, &str, PaletteAction); 11] = [
             ("New page", "Create a new page", PaletteAction::NewPage),
-            ("Import Markdown", "Import a .md file or pasted Markdown", PaletteAction::ImportMarkdown),
-            ("Export current page", "Export the open page to Markdown", PaletteAction::ExportPage),
-            ("Export all pages", "Export every page to Markdown", PaletteAction::ExportAll),
-            ("Copy page Markdown", "Copy the open page as Markdown", PaletteAction::CopyMarkdown),
-            ("Toggle split view", "Show two pages side by side", PaletteAction::ToggleSplit),
-            ("Toggle sidebar", "Show or hide the sidebar", PaletteAction::ToggleSidebar),
-            ("Toggle theme", "Switch between dark and light mode", PaletteAction::ToggleTheme),
+            (
+                "Import Markdown",
+                "Import a .md file or pasted Markdown",
+                PaletteAction::ImportMarkdown,
+            ),
+            (
+                "Export current page",
+                "Export the open page to Markdown",
+                PaletteAction::ExportPage,
+            ),
+            (
+                "Export all pages",
+                "Export every page to Markdown",
+                PaletteAction::ExportAll,
+            ),
+            (
+                "Copy page Markdown",
+                "Copy the open page as Markdown",
+                PaletteAction::CopyMarkdown,
+            ),
+            (
+                "Toggle split view",
+                "Show two pages side by side",
+                PaletteAction::ToggleSplit,
+            ),
+            (
+                "Toggle sidebar",
+                "Show or hide the sidebar",
+                PaletteAction::ToggleSidebar,
+            ),
+            (
+                "Toggle theme",
+                "Switch between dark and light mode",
+                PaletteAction::ToggleTheme,
+            ),
             ("Undo", "Undo the last change", PaletteAction::Undo),
             ("Redo", "Redo the last undone change", PaletteAction::Redo),
-            ("Keyboard shortcuts", "Show the shortcut list", PaletteAction::ShowShortcuts),
+            (
+                "Keyboard shortcuts",
+                "Show the shortcut list",
+                PaletteAction::ShowShortcuts,
+            ),
         ];
         let command_label = if commands_only { "" } else { "> " };
         for (name, hint, action) in commands {
@@ -2384,9 +2406,7 @@ impl NotesApp {
         if retry {
             let loaded = std::fs::read_to_string(&self.ws_path)
                 .map_err(|e| e.to_string())
-                .and_then(|raw| {
-                    serde_json::from_str::<Workspace>(&raw).map_err(|e| e.to_string())
-                });
+                .and_then(|raw| serde_json::from_str::<Workspace>(&raw).map_err(|e| e.to_string()));
             match loaded {
                 Ok(ws) => {
                     self.save_blocked = false;
@@ -2423,7 +2443,10 @@ impl Drop for NotesApp {
 }
 
 const SHORTCUTS: &[(&str, &str)] = &[
-    ("Ctrl+K / Ctrl+F", "Open the command palette (search pages and commands)"),
+    (
+        "Ctrl+K / Ctrl+F",
+        "Open the command palette (search pages and commands)",
+    ),
     ("Ctrl+N", "New page"),
     ("Ctrl+S", "Save the workspace now"),
     ("Ctrl+E", "Export the open page to Markdown"),

@@ -54,7 +54,10 @@ pub fn load_or_seed(path: &Path) -> Result<(Workspace, bool), String> {
 /// Return the newest corrupt backup next to the workspace file, if any.
 pub fn latest_corrupt_backup(path: &Path) -> Option<PathBuf> {
     let dir = path.parent()?;
-    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("workspace");
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("workspace");
     let prefix = format!("{stem}.corrupt-");
     let mut best: Option<(SystemTime, PathBuf)> = None;
     for entry in fs::read_dir(dir).ok()? {
@@ -181,9 +184,28 @@ pub fn safe_markdown_stem(title: &str) -> String {
         let upper = capped.to_ascii_uppercase();
         matches!(
             upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5"
-                | "COM6" | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4"
-                | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
         )
     };
     if capped.is_empty() {
@@ -345,7 +367,10 @@ mod tests {
         assert_eq!(ws.pages[0].parent_id, None, "orphan parent is detached");
         assert!(!ws.pages[0].id.is_nil(), "nil id is repaired");
         assert!(ws.pages[0].aliases.is_empty());
-        assert_eq!(ws.pages[0].blocks[0].kind, crate::model::BlockKind::Paragraph);
+        assert_eq!(
+            ws.pages[0].blocks[0].kind,
+            crate::model::BlockKind::Paragraph
+        );
         assert_eq!(ws.pages[0].blocks[0].indent, 0);
 
         let _ = fs::remove_dir_all(dir);
