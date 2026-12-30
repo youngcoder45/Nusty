@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use chrono::Utc;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, FontId, Id, Key, Layout, Margin, Modifiers,
-    RichText, ScrollArea, Stroke, TextEdit, Ui, vec2,
+    RichText, ScrollArea, Stroke, TextEdit, Ui, pos2, vec2,
 };
 
 use crate::global_menu::{GlobalMenu, MenuAction, MenuEntry, SettingsSection};
@@ -147,6 +147,9 @@ pub struct NotesApp {
 
     gm: GlobalMenu,
     pub(crate) pending_action: Option<MenuAction>,
+    /// True when the app window is an X11 window (native X11 or XWayland).
+    pub(crate) x11: bool,
+    restart_requested: bool,
 }
 
 impl NotesApp {
@@ -220,6 +223,9 @@ impl NotesApp {
             todo_focus: None,
             gm: GlobalMenu::connect(),
             pending_action: None,
+            x11: std::env::var_os("DISPLAY").is_some()
+                && std::env::var_os("WAYLAND_DISPLAY").is_none(),
+            restart_requested: false,
         };
         app.refresh_theme(&cc.egui_ctx);
         app
@@ -1315,18 +1321,21 @@ impl NotesApp {
         if !self.cmd_open {
             return;
         }
-        let mut open = self.cmd_open;
+        let pal = self.pal();
         let q = self.cmd_query.trim().to_lowercase();
         let entries = self.palette_entries(&q);
 
         let down = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
         let up = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
         let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let mut moved = false;
         if !entries.is_empty() {
             if down {
                 self.cmd_selected = (self.cmd_selected + 1) % entries.len();
+                moved = true;
             } else if up {
                 self.cmd_selected = (self.cmd_selected + entries.len() - 1) % entries.len();
+                moved = true;
             }
             if self.cmd_selected >= entries.len() {
                 self.cmd_selected = 0;
@@ -1336,68 +1345,168 @@ impl NotesApp {
         }
 
         let mut chosen: Option<PaletteAction> = None;
-        egui::Window::new("Command Palette")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_TOP, [0.0, 80.0])
-            .fixed_size([460.0, 340.0])
+        let frame = egui::Frame::new()
+            .fill(pal.surface_bg)
+            .stroke(Stroke::new(1.0_f32, pal.hairline))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(14));
+        let modal = egui::Modal::new(Id::new("cmd_palette"))
+            .backdrop_color(modal_backdrop(self.dark()))
+            .frame(frame)
             .show(ctx, |ui| {
-                let resp = ui.add(
-                    TextEdit::singleline(&mut self.cmd_query)
-                        .hint_text("Search notes, or type > for commands…")
-                        .desired_width(f32::INFINITY),
-                );
-                if self.focus_cmd_input {
-                    resp.request_focus();
-                    self.focus_cmd_input = false;
-                }
-                if resp.changed() {
-                    self.cmd_selected = 0;
-                }
-                ui.add_space(6.0);
-                ScrollArea::vertical().max_height(250.0).show(ui, |ui| {
-                    if entries.is_empty() {
-                        ui.label(RichText::new("No matches").small().weak());
-                    }
-                    for (i, entry) in entries.iter().enumerate() {
-                        let selected = i == self.cmd_selected;
-                        if ui
-                            .selectable_label(selected, &entry.label)
-                            .on_hover_text(&entry.hint)
-                            .clicked()
-                        {
-                            chosen = Some(match &entry.action {
-                                PaletteAction::OpenNote(p) => PaletteAction::OpenNote(p.clone()),
-                                PaletteAction::Create(t) => PaletteAction::Create(t.clone()),
-                                PaletteAction::Menu(a) => PaletteAction::Menu(a.clone()),
+                ui.set_width(600.0);
+                egui::Frame::new()
+                    .fill(pal.canvas_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                    .corner_radius(CornerRadius::same(11))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut self.cmd_query)
+                                .id(Id::new("cmd_palette_input"))
+                                .hint_text("Search notes, or type > for commands")
+                                .frame(false)
+                                .font(FontId::proportional(self.settings.font_size + 3.0))
+                                .desired_width(f32::INFINITY),
+                        );
+                        if self.focus_cmd_input {
+                            resp.request_focus();
+                            self.focus_cmd_input = false;
+                        }
+                        if resp.changed() {
+                            self.cmd_selected = 0;
+                        }
+                    });
+                ui.add_space(10.0);
+                ScrollArea::vertical()
+                    .id_salt("cmd_palette_scroll")
+                    .max_height(370.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if entries.is_empty() {
+                            ui.add_space(28.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("No matches")
+                                        .size(15.0)
+                                        .color(pal.text_primary),
+                                );
+                                ui.label(
+                                    RichText::new("Try another word, or type > for commands.")
+                                        .size(12.0)
+                                        .color(pal.text_secondary),
+                                );
                             });
+                            ui.add_space(28.0);
                         }
-                        if let Some(snippet) = &entry.snippet {
-                            ui.label(RichText::new(format!("    {snippet}")).small().weak());
+                        for (i, entry) in entries.iter().enumerate() {
+                            let selected = i == self.cmd_selected;
+                            let has_snippet = entry.snippet.is_some();
+                            let h = if has_snippet { 50.0 } else { 38.0 };
+                            let (rect, resp) = ui.allocate_exact_size(
+                                vec2(ui.available_width(), h),
+                                egui::Sense::click(),
+                            );
+                            if ui.is_rect_visible(rect) {
+                                let painter = ui.painter();
+                                if selected {
+                                    painter.rect_filled(
+                                        rect,
+                                        CornerRadius::same(9),
+                                        mix(pal.surface_bg, pal.accent, 0.24),
+                                    );
+                                    let bar = egui::Rect::from_min_size(
+                                        pos2(rect.left() + 2.0, rect.top() + 8.0),
+                                        vec2(3.0, rect.height() - 16.0),
+                                    );
+                                    painter.rect_filled(bar, CornerRadius::same(2), pal.accent);
+                                } else if resp.hovered() {
+                                    painter.rect_filled(rect, CornerRadius::same(9), pal.hover_bg);
+                                }
+                                let hint_color = if selected {
+                                    pal.accent
+                                } else {
+                                    pal.text_secondary
+                                };
+                                let label = painter.layout(
+                                    truncate_chars(&entry.label, 56),
+                                    FontId::proportional(self.settings.font_size),
+                                    pal.text_primary,
+                                    rect.width() - 190.0,
+                                );
+                                let hint = painter.layout(
+                                    truncate_chars(&entry.hint, 34),
+                                    FontId::proportional(self.settings.font_size - 3.0),
+                                    hint_color,
+                                    190.0,
+                                );
+                                let title_y = if has_snippet {
+                                    rect.top() + 6.0
+                                } else {
+                                    rect.center().y - label.size().y * 0.5
+                                };
+                                painter.galley(
+                                    pos2(rect.left() + 14.0, title_y),
+                                    label,
+                                    pal.text_primary,
+                                );
+                                let hint_y = if has_snippet {
+                                    rect.top() + 8.0
+                                } else {
+                                    rect.center().y - hint.size().y * 0.5
+                                };
+                                painter.galley(
+                                    pos2(rect.right() - 12.0 - hint.size().x, hint_y),
+                                    hint,
+                                    hint_color,
+                                );
+                                if let Some(snippet) = &entry.snippet {
+                                    let snip = painter.layout(
+                                        truncate_chars(snippet, 78),
+                                        FontId::proportional(self.settings.font_size - 3.5),
+                                        pal.text_secondary,
+                                        rect.width() - 28.0,
+                                    );
+                                    painter.galley(
+                                        pos2(rect.left() + 14.0, rect.top() + 29.0),
+                                        snip,
+                                        pal.text_secondary,
+                                    );
+                                }
+                            }
+                            if resp.clicked() {
+                                chosen = Some(clone_palette_action(&entry.action));
+                            }
+                            if selected && moved {
+                                ui.scroll_to_rect(rect, Some(Align::Center));
+                            }
                         }
-                    }
+                    });
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("↑↓ navigate   ↵ open   esc close")
+                            .size(11.5)
+                            .color(pal.text_secondary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("{} notes", self.vault.notes.len()))
+                                .size(11.5)
+                                .color(pal.text_secondary),
+                        );
+                    });
                 });
-                ui.separator();
-                ui.label(
-                    RichText::new("Type a title to create a Document, or > for commands")
-                        .small()
-                        .weak(),
-                );
             });
 
-        if !open {
+        if modal.should_close() {
             self.cmd_open = false;
         }
         if chosen.is_none()
             && enter
             && let Some(entry) = entries.get(self.cmd_selected)
         {
-            chosen = Some(match &entry.action {
-                PaletteAction::OpenNote(p) => PaletteAction::OpenNote(p.clone()),
-                PaletteAction::Create(t) => PaletteAction::Create(t.clone()),
-                PaletteAction::Menu(a) => PaletteAction::Menu(a.clone()),
-            });
+            chosen = Some(clone_palette_action(&entry.action));
         }
         if let Some(action) = chosen {
             self.cmd_open = false;
@@ -1414,7 +1523,6 @@ impl NotesApp {
             return;
         }
         let pal = self.pal();
-        let mut open = self.new_open;
         let q = self.new_query.trim().to_lowercase();
         let kinds: Vec<NoteType> = NoteType::ALL
             .into_iter()
@@ -1431,14 +1539,17 @@ impl NotesApp {
         let down = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowDown));
         let up = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::ArrowUp));
         let enter = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter));
+        let mut moved = false;
         if kinds.is_empty() {
             self.new_selected = 0;
         } else {
             let n = kinds.len();
             if right || down {
                 self.new_selected = (self.new_selected + 1) % n;
+                moved = true;
             } else if left || up {
                 self.new_selected = (self.new_selected + n - 1) % n;
+                moved = true;
             }
             if self.new_selected >= n {
                 self.new_selected = 0;
@@ -1446,102 +1557,182 @@ impl NotesApp {
         }
 
         let mut chosen: Option<NoteType> = None;
-        egui::Window::new("New Note")
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(false)
-            .anchor(Align2::CENTER_TOP, [0.0, 80.0])
-            .fixed_size([460.0, 340.0])
+        let frame = egui::Frame::new()
+            .fill(pal.surface_bg)
+            .stroke(Stroke::new(1.0_f32, pal.hairline))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(14));
+        let modal = egui::Modal::new(Id::new("new_note_palette"))
+            .backdrop_color(modal_backdrop(self.dark()))
+            .frame(frame)
             .show(ctx, |ui| {
-                let resp = ui.add(
-                    TextEdit::singleline(&mut self.new_query)
-                        .hint_text("What kind of note are you making?")
-                        .desired_width(f32::INFINITY),
-                );
-                if self.focus_new_input {
-                    resp.request_focus();
-                    self.focus_new_input = false;
-                }
-                if resp.changed() {
-                    self.new_selected = 0;
-                }
-                ui.add_space(6.0);
-                ScrollArea::vertical().max_height(238.0).show(ui, |ui| {
-                    if kinds.is_empty() {
-                        ui.label(RichText::new("No note types match.").small().weak());
-                    }
-                    let cols = 2usize;
-                    let rows = kinds.len().div_ceil(cols);
-                    let spacing = 8.0;
-                    let col_w = ((ui.available_width() - spacing) / 2.0 - 8.0).max(120.0);
-                    for row in 0..rows {
-                        ui.horizontal(|ui| {
-                            for col in 0..cols {
-                                let idx = row * cols + col;
-                                let Some(kind) = kinds.get(idx) else {
-                                    continue;
-                                };
-                                let selected = idx == self.new_selected;
-                                let fill = if selected {
-                                    pal.pill_selected_bg
-                                } else {
-                                    pal.surface_bg
-                                };
-                                let stroke_col = if selected { pal.accent } else { pal.hairline };
-                                let (rect, resp) =
-                                    ui.allocate_exact_size(vec2(col_w, 70.0), egui::Sense::click());
-                                if ui.is_rect_visible(rect) {
-                                    let painter = ui.painter();
-                                    painter.rect_filled(rect, CornerRadius::same(10), fill);
-                                    painter.rect_stroke(
-                                        rect,
-                                        CornerRadius::same(10),
-                                        Stroke::new(
-                                            if selected { 1.4_f32 } else { 1.0_f32 },
-                                            stroke_col,
-                                        ),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    let title = painter.layout(
-                                        format!("{}  {}", kind.icon(), kind.label()),
-                                        FontId::proportional(self.settings.font_size),
-                                        pal.text_primary,
-                                        col_w - 20.0,
-                                    );
-                                    let desc = painter.layout(
-                                        kind.description().to_string(),
-                                        FontId::proportional(
-                                            (self.settings.font_size - 3.0).max(10.0),
-                                        ),
-                                        pal.text_secondary,
-                                        col_w - 20.0,
-                                    );
-                                    let pos = rect.min + vec2(10.0, 7.0);
-                                    let title_h = title.size().y;
-                                    painter.galley(pos, title, pal.text_primary);
-                                    painter.galley(
-                                        pos + vec2(0.0, title_h + 4.0),
-                                        desc,
-                                        pal.text_secondary,
-                                    );
-                                }
-                                if resp.clicked() {
-                                    chosen = Some(*kind);
-                                }
-                            }
-                        });
-                        ui.add_space(5.0);
-                    }
-                });
-                ui.add_space(2.0);
+                ui.set_width(600.0);
                 ui.label(
-                    RichText::new("Arrows to choose · Enter to create · Esc to close")
-                        .small()
+                    RichText::new("New note")
+                        .size(20.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                ui.label(
+                    RichText::new("Pick a type to start. It is created right away.")
+                        .size(12.5)
                         .color(pal.text_secondary),
                 );
+                ui.add_space(10.0);
+                egui::Frame::new()
+                    .fill(pal.canvas_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                    .corner_radius(CornerRadius::same(11))
+                    .inner_margin(Margin::symmetric(12, 8))
+                    .show(ui, |ui| {
+                        let resp = ui.add(
+                            TextEdit::singleline(&mut self.new_query)
+                                .id(Id::new("new_note_input"))
+                                .hint_text("What kind of note are you making?")
+                                .frame(false)
+                                .font(FontId::proportional(self.settings.font_size + 2.0))
+                                .desired_width(f32::INFINITY),
+                        );
+                        if self.focus_new_input {
+                            resp.request_focus();
+                            self.focus_new_input = false;
+                        }
+                        if resp.changed() {
+                            self.new_selected = 0;
+                        }
+                    });
+                ui.add_space(10.0);
+                ScrollArea::vertical()
+                    .id_salt("new_note_scroll")
+                    .max_height(380.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        if kinds.is_empty() {
+                            ui.add_space(24.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new("No note types match")
+                                        .size(15.0)
+                                        .color(pal.text_primary),
+                                );
+                                ui.label(
+                                    RichText::new("Try another word.")
+                                        .size(12.0)
+                                        .color(pal.text_secondary),
+                                );
+                            });
+                            ui.add_space(24.0);
+                        }
+                        let cols = 2usize;
+                        let rows = kinds.len().div_ceil(cols);
+                        let spacing = 10.0;
+                        let col_w = ((ui.available_width() - spacing) / 2.0).floor().max(120.0);
+                        for row in 0..rows {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = spacing;
+                                for col in 0..cols {
+                                    let idx = row * cols + col;
+                                    let Some(kind) = kinds.get(idx) else {
+                                        continue;
+                                    };
+                                    let selected = idx == self.new_selected;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        vec2(col_w, 82.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if ui.is_rect_visible(rect) {
+                                        let painter = ui.painter();
+                                        let bg = if selected {
+                                            mix(pal.canvas_bg, pal.accent, 0.22)
+                                        } else if resp.hovered() {
+                                            pal.hover_bg
+                                        } else {
+                                            pal.canvas_bg
+                                        };
+                                        painter.rect_filled(rect, CornerRadius::same(12), bg);
+                                        painter.rect_stroke(
+                                            rect,
+                                            CornerRadius::same(12),
+                                            Stroke::new(
+                                                if selected { 1.5_f32 } else { 1.0_f32 },
+                                                if selected { pal.accent } else { pal.hairline },
+                                            ),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let icon_c = pos2(rect.left() + 29.0, rect.top() + 25.0);
+                                        painter.circle_filled(
+                                            icon_c,
+                                            16.0,
+                                            if selected { pal.accent } else { pal.surface_bg },
+                                        );
+                                        painter.text(
+                                            icon_c,
+                                            Align2::CENTER_CENTER,
+                                            kind.icon(),
+                                            FontId::proportional(16.0),
+                                            if selected {
+                                                contrast_text(pal.accent)
+                                            } else {
+                                                pal.text_primary
+                                            },
+                                        );
+                                        let title = painter.layout(
+                                            kind.label().to_string(),
+                                            FontId::proportional(self.settings.font_size + 0.5),
+                                            pal.text_primary,
+                                            col_w - 66.0,
+                                        );
+                                        painter.galley(
+                                            pos2(rect.left() + 52.0, rect.top() + 13.0),
+                                            title,
+                                            pal.text_primary,
+                                        );
+                                        let desc = painter.layout(
+                                            kind.description().to_string(),
+                                            FontId::proportional(
+                                                (self.settings.font_size - 3.0).max(10.5),
+                                            ),
+                                            pal.text_secondary,
+                                            col_w - 24.0,
+                                        );
+                                        painter.galley(
+                                            pos2(rect.left() + 12.0, rect.top() + 43.0),
+                                            desc,
+                                            pal.text_secondary,
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        chosen = Some(*kind);
+                                    }
+                                    if selected && moved {
+                                        ui.scroll_to_rect(rect, Some(Align::Center));
+                                    }
+                                }
+                            });
+                            ui.add_space(spacing);
+                        }
+                    });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("←→↑↓ choose   ↵ create   esc close")
+                            .size(11.5)
+                            .color(pal.text_secondary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "Default: {}",
+                                self.settings.default_note_type.label()
+                            ))
+                            .size(11.5)
+                            .color(pal.text_secondary),
+                        );
+                    });
+                });
             });
 
-        if !open {
+        if modal.should_close() {
             self.new_open = false;
         }
         if chosen.is_none()
@@ -1566,73 +1757,160 @@ impl NotesApp {
         };
         let mut close = false;
         let mut reload_vault = false;
-        let modal = egui::Modal::new(Id::new("settings_modal")).show(ctx, |ui| {
-            ui.set_width(860.0);
-            let pal = self.pal();
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(168.0);
-                    ui.label(
-                        RichText::new("Settings")
-                            .font(FontId::proportional(20.0))
-                            .strong(),
-                    );
-                    ui.add_space(8.0);
-                    for s in SettingsSection::ALL {
-                        if ui
-                            .selectable_label(sec == s, RichText::new(s.label()).size(14.0))
-                            .clicked()
-                        {
-                            sec = s;
-                        }
-                    }
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new("Changes apply immediately and are saved to settings.json.")
-                            .small()
-                            .color(pal.text_secondary),
-                    );
-                });
-                ui.separator();
-                ScrollArea::vertical()
-                    .id_salt("settings_scroll")
-                    .max_height(500.0)
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.vertical(|ui| {
-                            ui.set_min_width(620.0);
-                            ui.add_space(2.0);
-                            match sec {
-                                SettingsSection::Appearance => self.settings_appearance(ui),
-                                SettingsSection::Editor => self.settings_editor(ui),
-                                SettingsSection::Notes => self.settings_notes(ui),
-                                SettingsSection::Files => {
-                                    reload_vault = self.settings_files(ui);
+        let pal = self.pal();
+        let frame = egui::Frame::new()
+            .fill(pal.surface_bg)
+            .stroke(Stroke::new(1.0_f32, pal.hairline))
+            .corner_radius(CornerRadius::same(16))
+            .inner_margin(Margin::same(16));
+        let modal = egui::Modal::new(Id::new("settings_modal"))
+            .backdrop_color(modal_backdrop(self.dark()))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(880.0);
+                let (title, subtitle) = section_meta(sec);
+                ui.horizontal(|ui| {
+                    egui::Frame::new()
+                        .fill(pal.sidebar_bg)
+                        .stroke(Stroke::new(1.0_f32, pal.hairline))
+                        .corner_radius(CornerRadius::same(12))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width(186.0);
+                            ui.set_height(582.0);
+                            ui.vertical(|ui| {
+                                ui.label(
+                                    RichText::new("Settings")
+                                        .size(17.0)
+                                        .strong()
+                                        .color(pal.text_primary),
+                                );
+                                ui.label(
+                                    RichText::new("Nusty preferences")
+                                        .size(11.5)
+                                        .color(pal.text_secondary),
+                                );
+                                ui.add_space(10.0);
+                                for s in SettingsSection::ALL {
+                                    let selected = sec == s;
+                                    let (rect, resp) = ui.allocate_exact_size(
+                                        vec2(ui.available_width(), 32.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if ui.is_rect_visible(rect) {
+                                        let painter = ui.painter();
+                                        if selected {
+                                            painter.rect_filled(
+                                                rect,
+                                                CornerRadius::same(8),
+                                                pal.pill_selected_bg,
+                                            );
+                                            let bar = egui::Rect::from_min_size(
+                                                pos2(rect.left(), rect.top() + 7.0),
+                                                vec2(3.0, rect.height() - 14.0),
+                                            );
+                                            painter.rect_filled(
+                                                bar,
+                                                CornerRadius::same(2),
+                                                pal.accent,
+                                            );
+                                        } else if resp.hovered() {
+                                            painter.rect_filled(
+                                                rect,
+                                                CornerRadius::same(8),
+                                                pal.hover_bg,
+                                            );
+                                        }
+                                        painter.text(
+                                            pos2(rect.left() + 14.0, rect.center().y),
+                                            Align2::LEFT_CENTER,
+                                            s.label(),
+                                            FontId::proportional(13.5),
+                                            if selected {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_secondary
+                                            },
+                                        );
+                                    }
+                                    if resp.clicked() {
+                                        sec = s;
+                                    }
                                 }
-                                SettingsSection::MenuToolbar => self.settings_menu(ui),
-                                SettingsSection::Shortcuts => self.shortcuts_table(ui),
-                                SettingsSection::About => self.settings_about(ui),
-                            }
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new("Changes save automatically")
+                                        .size(11.0)
+                                        .color(pal.text_secondary),
+                                );
+                            });
                         });
+                    ui.add_space(14.0);
+                    ui.vertical(|ui| {
+                        ui.set_width(636.0);
+                        ui.set_height(582.0);
+                        ui.label(
+                            RichText::new(title)
+                                .font(FontId::proportional(21.0))
+                                .strong()
+                                .color(pal.text_primary),
+                        );
+                        ui.label(RichText::new(subtitle).size(12.5).color(pal.text_secondary));
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.add_space(8.0);
+                        ui.spacing_mut().slider_width = 230.0;
+                        ui.spacing_mut().interact_size.y = 26.0;
+                        ScrollArea::vertical()
+                            .id_salt("settings_scroll")
+                            .max_height(514.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_min_width(612.0);
+                                    match sec {
+                                        SettingsSection::Appearance => self.settings_appearance(ui),
+                                        SettingsSection::Editor => self.settings_editor(ui),
+                                        SettingsSection::Notes => self.settings_notes(ui),
+                                        SettingsSection::Files => {
+                                            reload_vault = self.settings_files(ui);
+                                        }
+                                        SettingsSection::MenuToolbar => self.settings_menu(ui),
+                                        SettingsSection::Shortcuts => self.shortcuts_table(ui),
+                                        SettingsSection::About => self.settings_about(ui),
+                                    }
+                                });
+                            });
                     });
-            });
-            ui.add_space(6.0);
-            ui.separator();
-            ui.horizontal(|ui| {
-                if ui.button("Reset settings to defaults").clicked() {
-                    self.settings = Settings::default();
-                    self.settings.sidebar_open = self.sidebar_open;
-                    self.settings_dirty = true;
-                    self.applied_theme_key.clear();
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Close").clicked() {
-                        close = true;
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Reset to defaults").color(pal.text_secondary),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        self.settings = Settings::default();
+                        self.settings.sidebar_open = self.sidebar_open;
+                        self.settings_dirty = true;
+                        self.applied_theme_key.clear();
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if accent_button(ui, &pal, "Done").clicked() {
+                            close = true;
+                        }
+                    });
                 });
             });
-        });
-        let _ = modal;
+        if self.restart_requested {
+            self.restart_requested = false;
+            self.restart_app(ctx);
+            return;
+        }
         if reload_vault {
             let dir = self.settings.vault_dir();
             self.commit_title_edits();
@@ -1648,7 +1926,7 @@ impl NotesApp {
                 self.vault.notes.len()
             );
         }
-        if close || ctx.input(|i| i.key_pressed(Key::Escape)) {
+        if close || modal.should_close() {
             self.settings_open = None;
         } else {
             self.settings_open = Some(sec);
@@ -1657,85 +1935,114 @@ impl NotesApp {
 
     fn settings_appearance(&mut self, ui: &mut Ui) {
         let mut changed = false;
-        ui.label(
-            RichText::new("Appearance")
-                .font(FontId::proportional(18.0))
-                .strong(),
-        );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label("Theme");
-            for t in ThemePref::ALL {
-                if ui
-                    .selectable_label(self.settings.theme == t, t.label())
-                    .clicked()
-                {
-                    self.settings.theme = t;
-                    changed = true;
-                }
-            }
+        let pal = self.pal();
+        settings_group(ui, &pal, "Theme", |ui| {
+            settings_row(
+                ui,
+                &pal,
+                "Color mode",
+                "Light, dark, or follow the system",
+                |ui| {
+                    if let Some(t) = segmented(
+                        ui,
+                        &[
+                            (ThemePref::Light, "Light"),
+                            (ThemePref::Dark, "Dark"),
+                            (ThemePref::System, "System"),
+                        ],
+                        self.settings.theme,
+                        &pal,
+                    ) {
+                        self.settings.theme = t;
+                        changed = true;
+                    }
+                },
+            );
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            settings_row(
+                ui,
+                &pal,
+                "Accent color",
+                "Used for links, selection and primary buttons",
+                |ui| {
+                    let presets = [
+                        "#0A84FF", "#34C759", "#FF9F0A", "#FF375F", "#BF5AF2", "#5E5CE6", "#64D2FF",
+                    ];
+                    for hex in presets.iter().rev() {
+                        let col = crate::settings::parse_hex_color(hex)
+                            .unwrap_or(Color32::from_rgb(10, 132, 255));
+                        let selected = self.settings.accent.eq_ignore_ascii_case(hex);
+                        let (rect, resp) =
+                            ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::click());
+                        let c = rect.center();
+                        if selected {
+                            ui.painter().circle_stroke(
+                                c,
+                                11.0,
+                                Stroke::new(2.0_f32, pal.text_primary),
+                            );
+                        }
+                        ui.painter().circle_filled(c, 8.0, col);
+                        if resp.clicked() {
+                            self.settings.accent = hex.to_string();
+                            changed = true;
+                        }
+                    }
+                    if ui
+                        .add(
+                            TextEdit::singleline(&mut self.settings.accent)
+                                .desired_width(84.0)
+                                .font(FontId::monospace(12.5)),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                },
+            );
         });
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label("Accent color");
-            let presets = [
-                "#0A84FF", "#34C759", "#FF9F0A", "#FF375F", "#BF5AF2", "#5E5CE6", "#64D2FF",
-            ];
-            for hex in presets {
-                let col = crate::settings::parse_hex_color(hex)
-                    .unwrap_or(Color32::from_rgb(10, 132, 255));
-                let selected = self.settings.accent.eq_ignore_ascii_case(hex);
-                let (rect, resp) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::click());
-                ui.painter().circle_filled(rect.center(), 9.0, col);
-                if selected {
-                    ui.painter().circle_stroke(
-                        rect.center(),
-                        10.5,
-                        Stroke::new(1.5_f32, self.pal().text_primary),
-                    );
-                }
-                if resp.clicked() {
-                    self.settings.accent = hex.to_string();
-                    changed = true;
-                }
-            }
-            if ui
-                .add(TextEdit::singleline(&mut self.settings.accent).desired_width(90.0))
-                .changed()
-            {
-                changed = true;
-            }
+        settings_group(ui, &pal, "Typography & layout", |ui| {
+            ui.add(
+                egui::Slider::new(&mut self.settings.font_size, 11.0..=26.0)
+                    .step_by(0.5)
+                    .text("Font size"),
+            );
+            ui.add_space(2.0);
+            ui.add(
+                egui::Slider::new(&mut self.settings.line_spacing, 1.1..=2.0)
+                    .step_by(0.05)
+                    .text("Line spacing"),
+            );
+            ui.add_space(2.0);
+            ui.add(
+                egui::Slider::new(&mut self.settings.editor_width, 520.0..=1100.0)
+                    .step_by(10.0)
+                    .text("Editor width"),
+            );
+            ui.add_space(2.0);
+            ui.add(
+                egui::Slider::new(&mut self.settings.sidebar_width, 190.0..=440.0)
+                    .step_by(5.0)
+                    .text("Sidebar width"),
+            );
         });
-        ui.add_space(6.0);
-        ui.add(
-            egui::Slider::new(&mut self.settings.font_size, 11.0..=26.0)
-                .step_by(0.5)
-                .text("Font size"),
-        );
-        ui.add(
-            egui::Slider::new(&mut self.settings.line_spacing, 1.1..=2.0)
-                .step_by(0.05)
-                .text("Line spacing"),
-        );
-        ui.add(
-            egui::Slider::new(&mut self.settings.editor_width, 520.0..=1100.0)
-                .step_by(10.0)
-                .text("Editor width"),
-        );
-        ui.add(
-            egui::Slider::new(&mut self.settings.sidebar_width, 190.0..=440.0)
-                .step_by(5.0)
-                .text("Sidebar width"),
-        );
-        changed |= ui
-            .checkbox(&mut self.settings.show_word_count, "Show word count")
-            .changed();
-        changed |= ui
-            .checkbox(
-                &mut self.settings.show_status,
-                "Show status text in the top bar",
-            )
-            .changed();
+        settings_group(ui, &pal, "Details", |ui| {
+            changed |= ui
+                .checkbox(
+                    &mut self.settings.show_word_count,
+                    "Show word count in the note footer",
+                )
+                .changed();
+            ui.add_space(4.0);
+            changed |= ui
+                .checkbox(
+                    &mut self.settings.show_status,
+                    "Show status text in the top bar",
+                )
+                .changed();
+        });
         if changed {
             self.settings_dirty = true;
         }
@@ -1743,61 +2050,77 @@ impl NotesApp {
 
     fn settings_editor(&mut self, ui: &mut Ui) {
         let mut changed = false;
-        ui.label(
-            RichText::new("Editor")
-                .font(FontId::proportional(18.0))
-                .strong(),
-        );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label("Default note type");
-            let mut kind = self.settings.default_note_type;
-            egui::ComboBox::from_id_salt("default_note_type")
-                .selected_text(kind.label())
-                .show_ui(ui, |ui| {
-                    for k in NoteType::ALL {
-                        ui.selectable_value(&mut kind, k, format!("{} {}", k.icon(), k.label()));
+        let pal = self.pal();
+        settings_group(ui, &pal, "New notes", |ui| {
+            settings_row(
+                ui,
+                &pal,
+                "Default note type",
+                "Starting type for new note commands and the picker",
+                |ui| {
+                    let mut kind = self.settings.default_note_type;
+                    egui::ComboBox::from_id_salt("default_note_type")
+                        .selected_text(kind.label())
+                        .show_ui(ui, |ui| {
+                            for k in NoteType::ALL {
+                                ui.selectable_value(
+                                    &mut kind,
+                                    k,
+                                    format!("{} {}", k.icon(), k.label()),
+                                );
+                            }
+                        });
+                    if kind != self.settings.default_note_type {
+                        self.settings.default_note_type = kind;
+                        changed = true;
                     }
-                });
-            if kind != self.settings.default_note_type {
-                self.settings.default_note_type = kind;
-                changed = true;
-            }
-        });
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.label("Default todo bullet style");
-            let mut style = self.settings.default_todo_style;
-            egui::ComboBox::from_id_salt("default_todo_style")
-                .selected_text(style.label())
-                .show_ui(ui, |ui| {
-                    for s in TodoStyle::ALL {
-                        ui.selectable_value(&mut style, s, s.label());
+                },
+            );
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            settings_row(
+                ui,
+                &pal,
+                "Default todo bullets",
+                "Starting bullet style for new Todo Lists",
+                |ui| {
+                    if let Some(style) = segmented(
+                        ui,
+                        &[
+                            (TodoStyle::Dots, "Dots"),
+                            (TodoStyle::Numbers, "Numbers"),
+                            (TodoStyle::Letters, "Letters"),
+                        ],
+                        self.settings.default_todo_style,
+                        &pal,
+                    ) {
+                        self.settings.default_todo_style = style;
+                        changed = true;
                     }
-                });
-            if style != self.settings.default_todo_style {
-                self.settings.default_todo_style = style;
-                changed = true;
-            }
+                },
+            );
         });
-        ui.add_space(6.0);
-        ui.add(
-            egui::Slider::new(&mut self.settings.autosave_ms, 100..=3000)
-                .step_by(50.0)
-                .text("Autosave delay (ms)"),
-        );
-        changed |= ui
-            .checkbox(
-                &mut self.settings.confirm_delete,
-                "Ask before deleting a note (deleted notes go to .trash)",
-            )
-            .changed();
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Document notes use live preview. Press Ctrl+Shift+R for Reading View to see images and tables rendered.")
-                .small()
-                .color(self.pal().text_secondary),
-        );
+        settings_group(ui, &pal, "Saving & safety", |ui| {
+            ui.add(
+                egui::Slider::new(&mut self.settings.autosave_ms, 100..=3000)
+                    .step_by(50.0)
+                    .text("Autosave delay (ms)"),
+            );
+            ui.add_space(6.0);
+            changed |= ui
+                .checkbox(
+                    &mut self.settings.confirm_delete,
+                    "Ask before deleting a note (deleted notes go to .trash)",
+                )
+                .changed();
+            ui.add_space(6.0);
+            settings_hint(
+                ui,
+                &pal,
+                "Document notes use live preview. Press Ctrl+Shift+R for Reading View to see images and tables rendered.",
+            );
+        });
         if changed {
             self.settings_dirty = true;
         }
@@ -1806,57 +2129,63 @@ impl NotesApp {
     fn settings_notes(&mut self, ui: &mut Ui) {
         let mut changed = false;
         let pal = self.pal();
-        ui.label(
-            RichText::new("Notes")
-                .font(FontId::proportional(18.0))
-                .strong(),
-        );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label("Date format (journal and meeting):");
-            if ui
-                .add(TextEdit::singleline(&mut self.settings.date_format).desired_width(140.0))
-                .changed()
-            {
-                changed = true;
-            }
-            ui.label(
-                RichText::new("example: %Y-%m-%d")
-                    .small()
-                    .color(pal.text_secondary),
+        settings_group(ui, &pal, "Dates & text", |ui| {
+            settings_row(
+                ui,
+                &pal,
+                "Date format",
+                "Journal and Meeting dates — example: %Y-%m-%d",
+                |ui| {
+                    if ui
+                        .add(
+                            TextEdit::singleline(&mut self.settings.date_format)
+                                .desired_width(130.0)
+                                .font(FontId::monospace(13.0)),
+                        )
+                        .changed()
+                    {
+                        changed = true;
+                    }
+                },
             );
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(8.0);
+            changed |= ui
+                .checkbox(
+                    &mut self.settings.show_word_count,
+                    "Show word count in the note footer",
+                )
+                .changed();
         });
-        changed |= ui
-            .checkbox(
-                &mut self.settings.show_word_count,
-                "Show word count in the note footer",
-            )
-            .changed();
-        changed |= ui
-            .checkbox(
-                &mut self.settings.confirm_delete,
-                "Confirm before moving a note to .trash",
-            )
-            .changed();
-        ui.add_space(10.0);
-        ui.label(RichText::new("Note types").strong());
-        for k in NoteType::ALL {
-            ui.label(
-                RichText::new(format!("{}  {} — {}", k.icon(), k.label(), k.description()))
-                    .small()
-                    .color(pal.text_secondary),
-            );
-        }
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new(format!(
-                "{} notes in {} folders. Each note is one .md file.",
-                self.vault.notes.len(),
-                self.vault.folders().len()
-            ))
-            .small()
-            .color(pal.text_secondary),
-        );
+        ui.horizontal(|ui| {
+            stat_card(ui, &pal, &self.vault.notes.len().to_string(), "notes");
+            ui.add_space(6.0);
+            stat_card(ui, &pal, &self.vault.folders().len().to_string(), "folders");
+            ui.add_space(6.0);
+            stat_card(ui, &pal, &self.vault.all_tags().len().to_string(), "tags");
+        });
+        ui.add_space(12.0);
+        settings_group(ui, &pal, "Note types", |ui| {
+            for (i, k) in NoteType::ALL.into_iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(k.icon()).size(15.0));
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(k.label()).size(13.5).color(pal.text_primary));
+                        ui.label(
+                            RichText::new(k.description())
+                                .size(11.5)
+                                .color(pal.text_secondary),
+                        );
+                    });
+                });
+                if i + 1 < NoteType::ALL.len() {
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                }
+            }
+        });
         if changed {
             self.settings_dirty = true;
         }
@@ -1867,43 +2196,67 @@ impl NotesApp {
         let mut changed = false;
         let mut reload = false;
         let pal = self.pal();
-        ui.label(
-            RichText::new("Files")
-                .font(FontId::proportional(18.0))
-                .strong(),
-        );
-        ui.add_space(6.0);
-        ui.label("Vault folder (one .md file per note)");
-        ui.add(
-            TextEdit::singleline(&mut self.settings.vault_path)
-                .hint_text(default_vault_hint().as_str())
-                .desired_width(f32::INFINITY),
-        );
-        if ui.button("Use this folder").clicked() {
-            changed = true;
-            reload = true;
-        }
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(format!("Current vault: {}", self.vault.dir.display()))
-                .small()
-                .color(pal.text_secondary),
-        );
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            if ui.button("Open vault folder").clicked() {
-                open_path(&self.vault.dir);
-            }
-            if ui.button("Export all notes…").clicked() {
-                self.pending_action = Some(MenuAction::ExportAll);
-            }
+        settings_group(ui, &pal, "Vault folder", |ui| {
+            settings_hint(
+                ui,
+                &pal,
+                "Every note is one .md file. Pick any folder, including an Obsidian vault.",
+            );
+            ui.add_space(6.0);
+            ui.add(
+                TextEdit::singleline(&mut self.settings.vault_path)
+                    .hint_text(default_vault_hint().as_str())
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if accent_button(ui, &pal, "Use this folder").clicked() {
+                    changed = true;
+                    reload = true;
+                }
+                if ui.button("Open folder").clicked() {
+                    open_path(&self.vault.dir);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if ui.button("Export all").clicked() {
+                        self.pending_action = Some(MenuAction::ExportAll);
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new(format!("Current vault: {}", self.vault.dir.display()))
+                    .size(11.5)
+                    .color(pal.text_secondary),
+            );
+        });
+        settings_group(ui, &pal, "Import & export", |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Import Markdown…").clicked() {
+                    self.import_open = true;
+                    self.import_text.clear();
+                }
+                if ui.button("Export all notes…").clicked() {
+                    self.pending_action = Some(MenuAction::ExportAll);
+                }
+                if ui.button("Open export folder").clicked() {
+                    let dir = storage::default_exports_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_path(&dir);
+                }
+            });
+            ui.add_space(6.0);
+            settings_hint(
+                ui,
+                &pal,
+                &format!("Exports go to {}", storage::default_exports_dir().display()),
+            );
         });
         if !self.vault.warnings.is_empty() {
-            ui.add_space(6.0);
             for w in &self.vault.warnings {
                 ui.label(
                     RichText::new(w)
-                        .small()
+                        .size(12.0)
                         .color(Color32::from_rgb(255, 150, 120)),
                 );
             }
@@ -1914,103 +2267,189 @@ impl NotesApp {
         reload
     }
 
+    fn restart_app(&mut self, ctx: &egui::Context) {
+        self.commit_title_edits();
+        self.flush_dirty();
+        let _ = self.settings.save();
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
     fn settings_menu(&mut self, ui: &mut Ui) {
         let mut changed = false;
         let pal = self.pal();
-        ui.label(
-            RichText::new("Menu & Toolbar")
-                .font(FontId::proportional(18.0))
-                .strong(),
-        );
-        ui.add_space(6.0);
-        ui.label("Global menu");
-        for mode in GlobalMenuMode::ALL {
-            if ui
-                .radio(self.settings.global_menu == mode, mode.label())
-                .changed()
-            {
-                self.settings.global_menu = mode;
-                changed = true;
+        settings_group(ui, &pal, "Global menu", |ui| {
+            settings_row(
+                ui,
+                &pal,
+                "Menu placement",
+                "Where File, View and Tools appear",
+                |ui| {
+                    if let Some(mode) = segmented(
+                        ui,
+                        &[
+                            (GlobalMenuMode::InWindow, "In window"),
+                            (GlobalMenuMode::SystemPanel, "System panel"),
+                        ],
+                        self.settings.global_menu,
+                        &pal,
+                    ) {
+                        self.settings.global_menu = mode;
+                        changed = true;
+                    }
+                },
+            );
+            ui.add_space(8.0);
+            let system = self.settings.global_menu == GlobalMenuMode::SystemPanel;
+            let active = system && self.gm.is_registered();
+            let status_text = if system {
+                self.gm.status.clone()
+            } else {
+                "Menu shows in the app window.".to_string()
+            };
+            ui.horizontal(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().circle_filled(
+                    rect.center(),
+                    4.0,
+                    if active {
+                        Color32::from_rgb(52, 199, 89)
+                    } else {
+                        pal.text_secondary
+                    },
+                );
+                ui.label(RichText::new(&status_text).size(12.0).color(if active {
+                    pal.text_primary
+                } else {
+                    pal.text_secondary
+                }));
+            });
+            if self.settings.global_menu == GlobalMenuMode::SystemPanel && !self.x11 {
+                ui.add_space(6.0);
+                settings_hint(
+                    ui,
+                    &pal,
+                    "KDE Global Menu needs an X11 window id. Restart Nusty in X11 mode (XWayland) so File / View / Tools appear in the panel. Without a panel Global Menu applet the menu stays in the window.",
+                );
+                ui.add_space(6.0);
+                if accent_button(ui, &pal, "Restart Nusty in X11 mode").clicked() {
+                    self.restart_requested = true;
+                }
+            } else if active && ui.button("Restart Nusty").clicked() {
+                self.restart_requested = true;
             }
-        }
-        ui.add_space(4.0);
-        ui.label(
-            RichText::new(
-                "System panel exports File / View / Tools to the KDE Plasma Global Menu applet on X11. If the panel has no Global Menu, or the session is Wayland, the menu stays in the app window. You can also keep the in-window menu with System panel on some setups by switching back.",
-            )
-            .small()
-            .color(pal.text_secondary),
-        );
-        ui.label(
-            RichText::new(&self.gm.status)
-                .small()
-                .color(pal.text_secondary),
-        );
-        ui.add_space(10.0);
-        changed |= ui
-            .checkbox(
-                &mut self.settings.show_toolbar,
-                "Show toolbar buttons next to the menu (sidebar, new, search, export, split, theme, settings)",
-            )
-            .changed();
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("The menu bar is always available. With no toolbar and the panel global menu, the app has more room for the note.")
-                .small()
-                .color(pal.text_secondary),
-        );
+        });
+        settings_group(ui, &pal, "Toolbar", |ui| {
+            changed |= ui
+                .checkbox(
+                    &mut self.settings.show_toolbar,
+                    "Show toolbar buttons next to the menu",
+                )
+                .changed();
+            ui.add_space(6.0);
+            settings_hint(
+                ui,
+                &pal,
+                "Adds Sidebar, New, Search, Export, Split, Theme and Settings buttons. With the panel global menu, hide the toolbar for a clean note area.",
+            );
+        });
         if changed {
             self.settings_dirty = true;
         }
     }
 
     fn shortcuts_table(&self, ui: &mut Ui) {
-        ui.label(
-            RichText::new("Keyboard Shortcuts")
-                .font(FontId::proportional(18.0))
-                .strong(),
-        );
-        ui.add_space(6.0);
-        egui::Grid::new("shortcuts_grid")
-            .num_columns(2)
-            .spacing([24.0, 6.0])
-            .striped(true)
-            .show(ui, |ui| {
-                for (name, keys) in SHORTCUTS {
-                    ui.label(name);
-                    ui.label(RichText::new(keys).monospace());
-                    ui.end_row();
+        let pal = self.pal();
+        settings_group(ui, &pal, "Keyboard shortcuts", |ui| {
+            for (i, (name, keys)) in SHORTCUTS.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(*name).size(13.0).color(pal.text_primary));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        egui::Frame::new()
+                            .fill(pal.canvas_bg)
+                            .stroke(Stroke::new(1.0_f32, pal.hairline))
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(7, 2))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(*keys)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(pal.text_primary),
+                                );
+                            });
+                    });
+                });
+                if i + 1 < SHORTCUTS.len() {
+                    ui.separator();
                 }
-            });
+            }
+        });
     }
 
     fn settings_about(&mut self, ui: &mut Ui) {
         let pal = self.pal();
-        ui.label(
-            RichText::new("About Nusty")
-                .font(FontId::proportional(18.0))
-                .strong(),
-        );
-        ui.add_space(6.0);
-        ui.label(format!("Version {}", env!("CARGO_PKG_VERSION")));
-        ui.label("A local-first Markdown vault note app in Rust with egui.");
-        ui.add_space(8.0);
-        ui.label(format!("Notes: {}", self.vault.notes.len()));
-        ui.label(format!("Vault: {}", self.vault.dir.display()));
-        ui.label(format!("Settings: {}", Settings::path().display()));
-        ui.add_space(8.0);
-        ui.label(RichText::new("Export folder").strong());
-        ui.label(
-            RichText::new(storage::default_exports_dir().display().to_string())
-                .small()
+        settings_group(ui, &pal, "Nusty", |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new("Nusty")
+                        .size(22.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                ui.label(
+                    RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                        .size(12.0)
+                        .color(pal.text_secondary),
+                );
+            });
+            ui.add_space(4.0);
+            settings_hint(
+                ui,
+                &pal,
+                "A local-first Markdown vault note app written in Rust with egui.",
+            );
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!("Vault: {}", self.vault.dir.display()))
+                    .size(12.0)
+                    .color(pal.text_secondary),
+            );
+            ui.label(
+                RichText::new(format!("Settings: {}", Settings::path().display()))
+                    .size(12.0)
+                    .color(pal.text_secondary),
+            );
+            ui.label(
+                RichText::new(format!(
+                    "Exports: {}",
+                    storage::default_exports_dir().display()
+                ))
+                .size(12.0)
                 .color(pal.text_secondary),
-        );
-        ui.add_space(8.0);
-        if ui.button("Open export folder").clicked() {
-            let dir = storage::default_exports_dir();
-            let _ = std::fs::create_dir_all(&dir);
-            open_path(&dir);
-        }
+            );
+        });
+        settings_group(ui, &pal, "Folders", |ui| {
+            ui.horizontal(|ui| {
+                if ui.button("Open vault folder").clicked() {
+                    open_path(&self.vault.dir);
+                }
+                if ui.button("Open settings folder").clicked() {
+                    let dir = Settings::path()
+                        .parent()
+                        .map(|p| p.to_path_buf())
+                        .unwrap_or_else(storage::data_dir);
+                    open_path(&dir);
+                }
+                if ui.button("Open export folder").clicked() {
+                    let dir = storage::default_exports_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_path(&dir);
+                }
+            });
+        });
     }
 
     fn render_import_modal(&mut self, ctx: &egui::Context) {
@@ -2563,6 +3002,175 @@ pub(crate) fn open_url(url: &str) {
 
 fn command_shortcut(ctx: &egui::Context, mods: Modifiers, key: Key) -> bool {
     ctx.input_mut(|i| i.consume_key(mods | Modifiers::COMMAND, key))
+}
+
+// ----------------------------------------------------------------------
+// Shared UI helpers
+// ----------------------------------------------------------------------
+
+fn modal_backdrop(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 150)
+    } else {
+        Color32::from_rgba_unmultiplied(15, 23, 42, 70)
+    }
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let lerp = |x: u8, y: u8| {
+        (f32::from(x) + (f32::from(y) - f32::from(x)) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(lerp(a.r(), b.r()), lerp(a.g(), b.g()), lerp(a.b(), b.b()))
+}
+
+fn contrast_text(bg: Color32) -> Color32 {
+    let luminance =
+        0.299 * f32::from(bg.r()) + 0.587 * f32::from(bg.g()) + 0.114 * f32::from(bg.b());
+    if luminance > 150.0 {
+        Color32::from_rgb(16, 16, 18)
+    } else {
+        Color32::WHITE
+    }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+fn clone_palette_action(action: &PaletteAction) -> PaletteAction {
+    match action {
+        PaletteAction::OpenNote(p) => PaletteAction::OpenNote(p.clone()),
+        PaletteAction::Create(t) => PaletteAction::Create(t.clone()),
+        PaletteAction::Menu(a) => PaletteAction::Menu(a.clone()),
+    }
+}
+
+fn accent_button(ui: &mut Ui, pal: &MacPalette, label: &str) -> egui::Response {
+    ui.add(
+        egui::Button::new(
+            RichText::new(label)
+                .strong()
+                .color(contrast_text(pal.accent)),
+        )
+        .fill(pal.accent)
+        .stroke(Stroke::NONE)
+        .corner_radius(CornerRadius::same(9))
+        .min_size(vec2(78.0, 30.0)),
+    )
+}
+
+/// A pill-style two or three way selector.
+fn segmented<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    options: &[(T, &str)],
+    selected: T,
+    pal: &MacPalette,
+) -> Option<T> {
+    let mut out = None;
+    egui::Frame::new()
+        .fill(pal.canvas_bg)
+        .stroke(Stroke::new(1.0_f32, pal.hairline))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(3))
+        .show(ui, |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for (value, label) in options {
+                    let on = *value == selected;
+                    let text_color = if on {
+                        contrast_text(pal.accent)
+                    } else {
+                        pal.text_secondary
+                    };
+                    let btn = egui::Button::new(RichText::new(*label).size(12.5).color(text_color))
+                        .fill(if on { pal.accent } else { Color32::TRANSPARENT })
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(7))
+                        .min_size(vec2(72.0, 26.0));
+                    if ui.add(btn).clicked() {
+                        out = Some(*value);
+                    }
+                }
+            });
+        });
+    out
+}
+
+fn settings_group(ui: &mut Ui, pal: &MacPalette, title: &str, body: impl FnOnce(&mut Ui)) {
+    ui.label(
+        RichText::new(title)
+            .size(12.0)
+            .strong()
+            .color(pal.text_secondary),
+    );
+    ui.add_space(5.0);
+    egui::Frame::new()
+        .fill(pal.canvas_bg)
+        .stroke(Stroke::new(1.0_f32, pal.hairline))
+        .corner_radius(CornerRadius::same(12))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
+    ui.add_space(8.0);
+}
+
+fn settings_row(ui: &mut Ui, pal: &MacPalette, title: &str, hint: &str, add: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.set_max_width(300.0);
+            ui.label(RichText::new(title).size(14.0).color(pal.text_primary));
+            if !hint.is_empty() {
+                ui.label(RichText::new(hint).size(11.5).color(pal.text_secondary));
+            }
+        });
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            add(ui);
+        });
+    });
+}
+
+fn settings_hint(ui: &mut Ui, pal: &MacPalette, text: &str) {
+    ui.label(RichText::new(text).size(11.5).color(pal.text_secondary));
+}
+
+fn stat_card(ui: &mut Ui, pal: &MacPalette, value: &str, label: &str) {
+    egui::Frame::new()
+        .fill(pal.canvas_bg)
+        .stroke(Stroke::new(1.0_f32, pal.hairline))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::symmetric(14, 8))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.label(
+                    RichText::new(value)
+                        .size(18.0)
+                        .strong()
+                        .color(pal.text_primary),
+                );
+                ui.label(RichText::new(label).size(11.0).color(pal.text_secondary));
+            });
+        });
+}
+
+fn section_meta(sec: SettingsSection) -> (&'static str, &'static str) {
+    match sec {
+        SettingsSection::Appearance => ("Appearance", "Theme, colors and text size."),
+        SettingsSection::Editor => ("Editor", "Defaults for new notes, saving and safety."),
+        SettingsSection::Notes => ("Notes", "Date format, counts and note types."),
+        SettingsSection::Files => ("Files", "Vault folder, import and export."),
+        SettingsSection::MenuToolbar => ("Menu & Toolbar", "Global menu, panel menu and toolbar."),
+        SettingsSection::Shortcuts => ("Shortcuts", "Every keyboard shortcut."),
+        SettingsSection::About => ("About", "Version, folders and reset."),
+    }
 }
 
 fn default_vault_hint() -> String {

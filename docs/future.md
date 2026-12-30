@@ -26,8 +26,9 @@ purpose. Add new ideas at the bottom.
 
 ## Global menu and desktop
 
-- Native Wayland global menu for KDE Plasma (the current DBus registration
-  needs an X11 window id; on Wayland the menu stays in the app window).
+- Native Wayland global menu for KDE Plasma. Today the panel menu works by
+  starting Nusty through XWayland (the DBus registration needs an X11 window
+  id). A native Wayland path would avoid XWayland.
 - macOS native menu bar and Windows native menu integration.
 - Move menu items into the desktop panel when the title bar is disabled (asking
   the window manager for server-side decorations off), so KDE's Global Menu

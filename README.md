@@ -42,20 +42,24 @@ Version 2.0 is a full redesign. It replaces the old single-file block editor
     Appearance…, Preferences… (`Ctrl+,`), Menu & Toolbar…, Command Palette,
     Keyboard Shortcuts.
   - **KDE panel global menu**: set **Settings → Menu & Toolbar → Global menu**
-    to **System panel (KDE Global Menu)**. On X11 the app exports the menu over
-    DBus (`com.canonical.dbusmenu` at `/MenuBar`) and registers its window with
+    to **System panel**. Nusty exports File / View / Tools over DBus
+    (`com.canonical.dbusmenu` at `/MenuBar`) and registers its window with
     `com.canonical.AppMenu.Registrar`, which the KDE Global Menu panel applet
-    reads. This was tested with the registrar on a KDE session: the window
-    registers and the full menu tree can be read back. If the panel has no
-    Global Menu applet, or the session is Wayland (no X11 window id), the menu
-    stays in the app window. The panel display itself is not covered by the
-    automated checks.
+    reads. The app needs an X11 window id for this. On a Wayland session Nusty
+    starts itself through XWayland when this option is on (and restarts itself
+    when you switch to it). If the app was already open in Wayland mode,
+    Settings → Menu & Toolbar shows a **Restart Nusty in X11 mode** button. If
+    the panel has no Global Menu applet, or no X display exists, the menu stays
+    in the app window. The DBus side was tested with the KDE registrar on X11
+    and through XWayland: the window registers and the menu tree can be read
+    back. The panel display itself is not covered by the automated checks.
   - **Toolbar**: off by default. Turn on **Settings → Menu & Toolbar → Show
     toolbar buttons** to get Sidebar, New, Search, Export, Split, Theme and
     Settings buttons next to the menu.
-- **Settings dialog** (`Ctrl+,`): a large modal over the note with sections
-  **Appearance**, **Editor**, **Notes**, **Files**, **Menu & Toolbar**,
-  **Shortcuts** and **About**, plus **Reset settings to defaults**. Change
+- **Settings dialog** (`Ctrl+,`): a large centered modal over the note with a
+  side navigation and cards for each section: **Appearance**, **Editor**,
+  **Notes**, **Files**, **Menu & Toolbar**, **Shortcuts** and **About**, plus
+  **Reset to defaults**. Change
   theme, accent color, font size, line spacing, editor width, sidebar width,
   word count, status text, default note type, default todo bullet style,
   autosave delay, delete confirmation, date format, vault folder, toolbar and
@@ -63,9 +67,9 @@ Version 2.0 is a full redesign. It replaces the old single-file block editor
 - **Sidebar**: **+** new note button (opens the type picker), search box,
   new folder, favorites, tags and the folder tree. Right-click a note to
   duplicate, export or delete it.
-- **Command palette** (`Ctrl+K` / `Ctrl+F`): search notes by title, tags,
-  aliases and text, or type `>` for commands. Typing a new title creates a
-  Document.
+- **Command palette** (`Ctrl+K` / `Ctrl+F`): a centered dialog with a search
+  field and result rows. Search notes by title, tags, aliases and text, or
+  type `>` for commands. Typing a new title creates a Document.
 - **Wiki-links and backlinks**: `[[Page]]`, `[[Page|Alias]]`,
   `[[Page#Heading]]`. The footer shows outgoing links and backlinks. Clicking
   a missing link creates a Document with that title. Renaming a note updates

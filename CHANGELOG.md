@@ -22,6 +22,14 @@
 - New shortcuts: `Ctrl+,` settings, `Ctrl+Shift+R` reading view, `Ctrl+Shift+F` focus mode, zoom, `Ctrl+Alt+N` note picker.
 - Added `docs/future.md` for planned work.
 
+### Panel menu fix and UI polish
+
+- KDE panel global menu now works on Wayland sessions too: with **System panel** selected, Nusty starts through XWayland to get an X11 window id and register with the panel. If the app is already open in native Wayland mode, Settings → Menu & Toolbar shows a **Restart Nusty in X11 mode** button. Without an X display the menu stays in the window.
+- Redesigned Settings dialog: centered modal with a side navigation rail, section header and short description, grouped cards, pill selectors for theme and menu placement, accent swatches, stat cards, key-cap shortcut list, and Reset / Done footer buttons.
+- Redesigned command palette: centered dialog with a large search field, result rows with accent bar and tint for the selected item, right-aligned type/path hints, snippets, a centered empty state and a footer hint line.
+- Redesigned new-note picker: centered dialog with header, search field, icon cards with accent tint and border for the selected type, hover states, and a footer hint line.
+- Both palettes now shrink to their content and close on backdrop click.
+
 ## v1.3.0
 
 ### For Obsidian-style notes
