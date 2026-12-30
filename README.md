@@ -8,6 +8,14 @@ Version 2.0 is a full redesign. It replaces the old single-file block editor
 (`workspace.json`) with an Obsidian-style vault of `.md` files, and gives the
 app a modern dark navy look with a teal accent (changeable in Settings).
 
+## Screenshots
+
+![Welcome document with the notebook sidebar and Markdown formatting](Screenshots/Interface.png)
+
+![Getting Started to-do list with checkboxes and progress](Screenshots/Starter.png)
+
+![Appearance settings for theme, accent color, and typography](Screenshots/Settings.png)
+
 ## Features
 
 - **Markdown vault**: each note is one `.md` file in the vault folder
