@@ -1,11 +1,5 @@
-mod app;
-mod markdown;
-mod model;
-mod storage;
-mod style;
-
-use app::NotesApp;
 use eframe::egui;
+use nusty::app::NotesApp;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {

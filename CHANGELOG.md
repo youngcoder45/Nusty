@@ -1,5 +1,27 @@
 # Release Notes
 
+## v2.0.0
+
+### Modern redesign
+
+- Notes are now an Obsidian-style vault: every note is one `.md` file in the vault folder (default `<data dir>/vault`, changeable in Settings → Files). Subfolders group notes; YAML front matter stores extra data. Old block-based `workspace.json` notes are no longer read.
+- Removed the old block editor, block toolbar and slash-block picker.
+- **Note types**: Document, Todo List, Roadmap, Scratchpad, Goal, Journal and Meeting. The sidebar **+** button opens a full-size note type picker with cards and search; the note is created at once. The type can be changed later from the note's ••• menu.
+  - Document: single-buffer live-preview Markdown editor (headings, bold/italic/strike/code, links, wiki-links, quotes, lists, task checkboxes drawn in place with click-to-toggle, dividers, code fences). Reading View renders images, tables, code blocks and clickable links.
+  - Todo List: checkboxes with Dots / Numbers / Letters bullet styles.
+  - Roadmap: Now / Next / Later card board with move, add and remove.
+  - Scratchpad: plain monospaced text, no title and no formatting.
+  - Goal: target date, progress slider, milestones and notes.
+  - Journal: dated entries with a today button.
+  - Meeting: date, attendees, notes and action items.
+- **Global menu**: File, View and Tools menus. Export as Markdown (current/all) is in Tools; file operations are in File; view options are in View; Appearance, Preferences and Menu & Toolbar are in Tools.
+- **Desktop panel menu**: Settings → Menu & Toolbar → Global menu → System panel exports a DBusMenu and registers the window with `com.canonical.AppMenu.Registrar`, so the KDE Plasma Global Menu applet can show File/View/Tools (X11; falls back to the in-window menu when unavailable).
+- **Toolbar**: optional (Settings → Menu & Toolbar): Sidebar, New, Search, Export, Split, Theme, Settings buttons next to the menu.
+- **Settings dialog**: large modal with Appearance, Editor, Notes, Files, Menu & Toolbar, Shortcuts and About sections, plus reset to defaults. Stored in a separate `settings.json`.
+- Kept features: split view, wiki-links and backlinks, command palette, sidebar tree, favorites, tags, Markdown import (menu, modal, drag-and-drop), Markdown export, copy Markdown, undo/redo, autosave, atomic writes, deleted notes moved to `.trash`, recovery from unreadable files, light/dark theme.
+- New shortcuts: `Ctrl+,` settings, `Ctrl+Shift+R` reading view, `Ctrl+Shift+F` focus mode, zoom, `Ctrl+Alt+N` note picker.
+- Added `docs/future.md` for planned work.
+
 ## v1.3.0
 
 ### For Obsidian-style notes

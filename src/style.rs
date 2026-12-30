@@ -140,11 +140,51 @@ pub fn load_macos_fonts(ctx: &egui::Context) {
         }
     }
 
+    // Monochrome emoji and symbol fallback fonts cover glyphs that the
+    // bundled fonts miss (maps, notes, stars, check marks, arrows).
+    let fallback_candidates = [
+        "/usr/share/fonts/google-noto-emoji-fonts/NotoEmoji-Regular.ttf",
+        "/usr/share/fonts/truetype/noto/NotoEmoji-Regular.ttf",
+        "/usr/share/fonts/noto-emoji/NotoEmoji-Regular.ttf",
+        "/usr/share/fonts/gdouros-symbola/Symbola.ttf",
+        "/usr/share/fonts/truetype/symbola/Symbola.ttf",
+        "/usr/share/fonts/TTF/Symbola.ttf",
+    ];
+    for (i, path) in fallback_candidates.iter().enumerate() {
+        if !Path::new(path).exists() {
+            continue;
+        }
+        let Ok(bytes) = fs::read(path) else { continue };
+        for family in [FontFamily::Proportional, FontFamily::Monospace] {
+            let name = format!("nusty_fallback_{i}");
+            fonts
+                .font_data
+                .insert(name.clone(), FontData::from_owned(bytes.clone()).into());
+            if let Some(fam) = fonts.families.get_mut(&family) {
+                fam.push(name);
+            }
+        }
+    }
+
     ctx.set_fonts(fonts);
 }
 
-pub fn apply_macos_theme(ctx: &egui::Context, dark: bool) {
-    let pal = MacPalette::for_mode(dark);
+/// Build a palette with a custom accent color.
+pub fn palette_with_accent(dark: bool, accent: Color32) -> MacPalette {
+    let mut p = MacPalette::for_mode(dark);
+    p.accent = accent;
+    p.pill_selected_bg = Color32::from_rgba_unmultiplied(
+        accent.r(),
+        accent.g(),
+        accent.b(),
+        if dark { 48 } else { 34 },
+    );
+    p
+}
+
+pub fn apply_macos_theme(ctx: &egui::Context, dark: bool, accent: Color32, font_size: f32) {
+    let pal = palette_with_accent(dark, accent);
+    let font_size = font_size.clamp(11.0, 26.0);
     let mut visuals = if dark {
         Visuals::dark()
     } else {
@@ -175,7 +215,14 @@ pub fn apply_macos_theme(ctx: &egui::Context, dark: bool) {
     visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(9);
 
-    visuals.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+    // Sliders draw their rail and knob with `inactive.bg_fill`, so keep it
+    // visible on both canvas and dialog backgrounds while buttons stay
+    // transparent through `weak_bg_fill`.
+    visuals.widgets.inactive.bg_fill = if dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 40)
+    } else {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 30)
+    };
     visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.hairline);
     visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, pal.text_primary);
@@ -208,22 +255,23 @@ pub fn apply_macos_theme(ctx: &egui::Context, dark: bool) {
     let mut style = (*ctx.style()).clone();
     style.text_styles.insert(
         TextStyle::Heading,
-        FontId::new(22.0, FontFamily::Proportional),
+        FontId::new(font_size * 1.55, FontFamily::Proportional),
     );
-    style
-        .text_styles
-        .insert(TextStyle::Body, FontId::new(14.5, FontFamily::Proportional));
+    style.text_styles.insert(
+        TextStyle::Body,
+        FontId::new(font_size, FontFamily::Proportional),
+    );
     style.text_styles.insert(
         TextStyle::Button,
-        FontId::new(13.5, FontFamily::Proportional),
+        FontId::new(font_size - 1.0, FontFamily::Proportional),
     );
     style.text_styles.insert(
         TextStyle::Small,
-        FontId::new(12.0, FontFamily::Proportional),
+        FontId::new(font_size - 2.5, FontFamily::Proportional),
     );
     style.text_styles.insert(
         TextStyle::Monospace,
-        FontId::new(13.5, FontFamily::Monospace),
+        FontId::new(font_size - 1.0, FontFamily::Monospace),
     );
 
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);

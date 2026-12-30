@@ -1,3 +1,5 @@
+//! Vault file storage. Every note is one `.md` file. Saves are atomic.
+
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -6,90 +8,28 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use directories::ProjectDirs;
 
-use crate::model::{Page, Workspace};
+use crate::model::{
+    Note, NoteType, Vault, convert_body, extract_wiki_links, note_folder, rel_to_abs,
+    sanitize_stem, unique_note_path,
+};
 
-pub fn default_workspace_path() -> PathBuf {
-    if let Ok(data_dir) = std::env::var("NUSTY_DATA_DIR")
-        && !data_dir.trim().is_empty()
+pub const MAX_IMPORT_BYTES: u64 = 5 * 1024 * 1024;
+
+pub fn data_dir() -> PathBuf {
+    if let Ok(dir) = std::env::var("NUSTY_DATA_DIR")
+        && !dir.trim().is_empty()
     {
-        return PathBuf::from(data_dir).join("workspace.json");
+        return PathBuf::from(dir);
     }
     if let Some(proj) = ProjectDirs::from("io", "Nusty", "Nusty") {
-        proj.data_dir().join("workspace.json")
+        proj.data_dir().to_path_buf()
     } else {
-        std::env::temp_dir().join("nusty").join("workspace.json")
+        std::env::temp_dir().join("nusty")
     }
 }
 
-pub fn load_or_seed(path: &Path) -> Result<(Workspace, bool), String> {
-    if !path.exists() {
-        let ws = Workspace::seed_welcome_workspace();
-        save_to_path(&ws, path)?;
-        return Ok((ws, true));
-    }
-
-    let raw =
-        fs::read_to_string(path).map_err(|e| format!("Failed to read {}: {e}", path.display()))?;
-    match serde_json::from_str::<Workspace>(&raw) {
-        Ok(mut ws) => {
-            ws.normalize();
-            Ok((ws, false))
-        }
-        Err(err) => {
-            // Keep the broken file so the user can recover it. Never silently
-            // overwrite notes that failed to parse.
-            let backup = corrupt_backup_path(path);
-            let backup_note = match fs::copy(path, &backup) {
-                Ok(_) => format!("Kept a copy at {}", backup.display()),
-                Err(copy_err) => format!("Could not copy the broken file: {copy_err}"),
-            };
-            Err(format!(
-                "Failed to parse {}: {err}. {backup_note}",
-                path.display()
-            ))
-        }
-    }
-}
-
-/// Return the newest corrupt backup next to the workspace file, if any.
-pub fn latest_corrupt_backup(path: &Path) -> Option<PathBuf> {
-    let dir = path.parent()?;
-    let stem = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("workspace");
-    let prefix = format!("{stem}.corrupt-");
-    let mut best: Option<(SystemTime, PathBuf)> = None;
-    for entry in fs::read_dir(dir).ok()? {
-        let entry = entry.ok()?;
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with(&prefix) && name.ends_with(".json") {
-            let modified = entry
-                .metadata()
-                .and_then(|m| m.modified())
-                .unwrap_or(UNIX_EPOCH);
-            if best.as_ref().is_none_or(|(t, _)| modified > *t) {
-                best = Some((modified, entry.path()));
-            }
-        }
-    }
-    best.map(|(_, path)| path)
-}
-
-fn corrupt_backup_path(path: &Path) -> PathBuf {
-    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S-%3f");
-    let name = path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("workspace");
-    let mut candidate = path.with_file_name(format!("{name}.corrupt-{stamp}.json"));
-    let mut counter = 1u32;
-    while candidate.exists() {
-        candidate = path.with_file_name(format!("{name}.corrupt-{stamp}-{counter}.json"));
-        counter += 1;
-    }
-    candidate
+pub fn default_exports_dir() -> PathBuf {
+    data_dir().join("exports")
 }
 
 fn unique_temp_path(path: &Path) -> PathBuf {
@@ -98,24 +38,18 @@ fn unique_temp_path(path: &Path) -> PathBuf {
         .map(|d| d.as_nanos())
         .unwrap_or(0);
     let pid = std::process::id();
-    let name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("workspace.json");
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
     path.with_file_name(format!(".{name}.{pid}.{nanos}.tmp"))
 }
 
-pub fn save_to_path(ws: &Workspace, path: &Path) -> Result<(), String> {
+/// Write a file with a temp file + rename so a crash never leaves half a note.
+pub fn atomic_write(path: &Path, contents: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create {}: {e}", parent.display()))?;
     }
-
-    let json = serde_json::to_string_pretty(ws)
-        .map_err(|e| format!("Failed to serialize workspace: {e}"))?;
-
-    let tmp_path = unique_temp_path(path);
-    let write_result = (|| -> Result<(), String> {
+    let tmp = unique_temp_path(path);
+    let result = (|| -> Result<(), String> {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -124,139 +58,310 @@ pub fn save_to_path(ws: &Workspace, path: &Path) -> Result<(), String> {
             options.mode(0o600);
         }
         let mut file = options
-            .open(&tmp_path)
-            .map_err(|e| format!("Failed to write {}: {e}", tmp_path.display()))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| format!("Failed to write {}: {e}", tmp_path.display()))?;
-        // Flush to disk before the rename so a crash can not leave an empty file.
+            .open(&tmp)
+            .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
+        file.write_all(contents.as_bytes())
+            .map_err(|e| format!("Failed to write {}: {e}", tmp.display()))?;
         file.sync_all()
-            .map_err(|e| format!("Failed to flush {}: {e}", tmp_path.display()))?;
+            .map_err(|e| format!("Failed to flush {}: {e}", tmp.display()))?;
         Ok(())
     })();
-    if let Err(err) = write_result {
-        let _ = fs::remove_file(&tmp_path);
+    if let Err(err) = result {
+        let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-
-    // Rust's rename replaces an existing destination on Unix and Windows, so
-    // never remove the old workspace first. A crash can not leave a missing file.
-    fs::rename(&tmp_path, path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
         format!("Failed to replace {}: {e}", path.display())
     })?;
-
-    #[cfg(unix)]
-    if let Some(parent) = path.parent()
-        && let Ok(dir) = fs::File::open(parent)
-    {
-        let _ = dir.sync_all();
-    }
-
     Ok(())
 }
 
-pub fn exports_dir() -> PathBuf {
-    default_workspace_path()
-        .parent()
-        .map(|p| p.join("exports"))
-        .unwrap_or_else(|| std::env::temp_dir().join("nusty").join("exports"))
-}
-
-/// Make a safe file stem for a Markdown export. Caps the length, removes
-/// Windows-reserved names and avoids overwriting another page with the same name.
-pub fn safe_markdown_stem(title: &str) -> String {
-    let safe_name: String = title
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let trimmed = safe_name
-        .trim_matches(|c| c == '_' || c == ' ' || c == '.')
-        .trim_end_matches('.');
-    let capped: String = trimmed.chars().take(80).collect();
-    let capped = capped.trim_end_matches('.').to_string();
-    let is_reserved = {
-        let upper = capped.to_ascii_uppercase();
-        matches!(
-            upper.as_str(),
-            "CON"
-                | "PRN"
-                | "AUX"
-                | "NUL"
-                | "COM1"
-                | "COM2"
-                | "COM3"
-                | "COM4"
-                | "COM5"
-                | "COM6"
-                | "COM7"
-                | "COM8"
-                | "COM9"
-                | "LPT1"
-                | "LPT2"
-                | "LPT3"
-                | "LPT4"
-                | "LPT5"
-                | "LPT6"
-                | "LPT7"
-                | "LPT8"
-                | "LPT9"
-        )
+fn walk_md(dir: &Path, prefix: &str, notes: &mut Vec<Note>, warnings: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
     };
-    if capped.is_empty() {
-        "untitled".to_string()
-    } else if is_reserved {
-        format!("{capped}_")
-    } else {
-        capped
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+    for path in paths {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        if name.starts_with('.') {
+            continue;
+        }
+        if path.is_dir() {
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            walk_md(&path, &rel, notes, warnings);
+        } else if name.to_lowercase().ends_with(".md") {
+            let rel = if prefix.is_empty() {
+                name
+            } else {
+                format!("{prefix}/{name}")
+            };
+            match fs::read_to_string(&path) {
+                Ok(raw) => {
+                    let mut note = Note::from_markdown(&rel, &raw);
+                    if note.title.trim().is_empty() {
+                        note.title = note.file_stem();
+                    }
+                    notes.push(note);
+                }
+                Err(err) => warnings.push(format!("Could not read {rel}: {err}")),
+            }
+        }
     }
 }
 
-pub fn safe_markdown_filename(title: &str) -> String {
-    format!("{}.md", safe_markdown_stem(title))
+pub fn load_vault(dir: &Path) -> Vault {
+    let mut notes = Vec::new();
+    let mut warnings = Vec::new();
+    if let Err(err) = fs::create_dir_all(dir) {
+        warnings.push(format!("Could not create vault {}: {err}", dir.display()));
+    }
+    if dir.exists() {
+        walk_md(dir, "", &mut notes, &mut warnings);
+    }
+    notes.sort_by(|a, b| {
+        a.folder()
+            .to_lowercase()
+            .cmp(&b.folder().to_lowercase())
+            .then(a.title.to_lowercase().cmp(&b.title.to_lowercase()))
+    });
+    Vault {
+        dir: dir.to_path_buf(),
+        notes,
+        warnings,
+    }
 }
 
-pub fn export_page_markdown_to(
-    page: &Page,
-    dir: &Path,
-    used_names: &mut HashSet<String>,
-) -> Result<PathBuf, String> {
-    fs::create_dir_all(dir).map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
-    let stem = safe_markdown_stem(&page.title);
-    let mut filename = safe_markdown_filename(&page.title);
+pub fn write_note(dir: &Path, note: &Note) -> Result<(), String> {
+    atomic_write(&note.abs_path(dir), &note.to_markdown())
+}
+
+/// Move a note file to `<vault>/.trash/` instead of deleting it for good.
+pub fn trash_note(dir: &Path, rel_path: &str) -> Result<(), String> {
+    let src = rel_to_abs(dir, rel_path);
+    if !src.exists() {
+        return Ok(());
+    }
+    let trash = dir.join(".trash");
+    fs::create_dir_all(&trash).map_err(|e| format!("Failed to create trash: {e}"))?;
+    let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
+    let name = src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("note.md");
+    let stem = name.strip_suffix(".md").unwrap_or(name);
+    let mut target = trash.join(format!("{stem}-{stamp}.md"));
     let mut counter = 2u32;
-    while used_names.contains(&filename.to_lowercase()) {
+    while target.exists() {
+        target = trash.join(format!("{stem}-{stamp}-{counter}.md"));
+        counter += 1;
+    }
+    fs::rename(&src, &target).map_err(|e| format!("Failed to delete note: {e}"))?;
+    Ok(())
+}
+
+pub fn remove_note_file(dir: &Path, rel_path: &str) -> Result<(), String> {
+    let path = rel_to_abs(dir, rel_path);
+    if path.exists() {
+        fs::remove_file(&path).map_err(|e| format!("Failed to remove {}: {e}", path.display()))?;
+    }
+    Ok(())
+}
+
+pub fn rename_note_file(dir: &Path, old_rel: &str, new_rel: &str) -> Result<(), String> {
+    let old = rel_to_abs(dir, old_rel);
+    let new = rel_to_abs(dir, new_rel);
+    if old == new {
+        return Ok(());
+    }
+    if let Some(parent) = new.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Failed to create folder: {e}"))?;
+    }
+    fs::rename(&old, &new).map_err(|e| format!("Failed to rename note: {e}"))
+}
+
+pub fn create_folder(dir: &Path, folder: &str) -> Result<(), String> {
+    let rel: Vec<&str> = folder
+        .split('/')
+        .map(|p| p.trim())
+        .filter(|p| !p.is_empty() && *p != "." && *p != "..")
+        .collect();
+    if rel.is_empty() {
+        return Err("Folder name is empty".into());
+    }
+    let path = rel.iter().fold(dir.to_path_buf(), |p, part| p.join(part));
+    fs::create_dir_all(&path).map_err(|e| format!("Failed to create folder: {e}"))
+}
+
+/// Export one note to the exports folder. Duplicate names get `-2`, `-3`, ...
+pub fn export_note_markdown(
+    note: &Note,
+    exports_dir: &Path,
+    used: &mut HashSet<String>,
+) -> Result<PathBuf, String> {
+    fs::create_dir_all(exports_dir)
+        .map_err(|e| format!("Failed to create {}: {e}", exports_dir.display()))?;
+    let stem = sanitize_stem(&note.title);
+    let mut filename = format!("{stem}.md");
+    let mut counter = 2u32;
+    while used.contains(&filename.to_lowercase()) {
         filename = format!("{stem}-{counter}.md");
         counter += 1;
     }
-    used_names.insert(filename.to_lowercase());
-    let out_path = dir.join(filename);
-    fs::write(&out_path, page.to_markdown())
-        .map_err(|e| format!("Failed to write {}: {e}", out_path.display()))?;
-    Ok(out_path)
+    used.insert(filename.to_lowercase());
+    let path = exports_dir.join(filename);
+    atomic_write(&path, &note.to_markdown())?;
+    Ok(path)
 }
 
-pub fn export_page_markdown(page: &Page) -> Result<PathBuf, String> {
-    let dir = exports_dir();
+pub fn export_notes(notes: &[Note]) -> Result<(usize, PathBuf), String> {
+    let dir = default_exports_dir();
     let mut used = HashSet::new();
-    export_page_markdown_to(page, &dir, &mut used)
-}
-
-pub fn export_all_pages_markdown(pages: &[Page]) -> Result<(usize, PathBuf), String> {
-    let dir = exports_dir();
-    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create {}: {e}", dir.display()))?;
-    let mut used = HashSet::new();
-    let mut count = 0usize;
-    for page in pages {
-        export_page_markdown_to(page, &dir, &mut used)?;
+    let mut count = 0;
+    for note in notes {
+        export_note_markdown(note, &dir, &mut used)?;
         count += 1;
     }
     Ok((count, dir))
+}
+
+/// Import a Markdown file into the vault. Returns the new note (already written).
+pub fn import_markdown_file(
+    vault_dir: &Path,
+    existing: &[Note],
+    source: &Path,
+    folder: &str,
+) -> Result<Note, String> {
+    let meta =
+        fs::metadata(source).map_err(|e| format!("Failed to read {}: {e}", source.display()))?;
+    if meta.len() > MAX_IMPORT_BYTES {
+        return Err("File is larger than 5 MB".into());
+    }
+    let raw = fs::read_to_string(source)
+        .map_err(|e| format!("Failed to read {}: {e}", source.display()))?;
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("Imported");
+    let mut note = Note::from_markdown(&format!("{stem}.md"), &raw);
+    note.title = note.title.trim().to_string();
+    if note.title.is_empty() {
+        note.title = stem.to_string();
+    }
+    note.path = unique_note_path(existing, folder, &note.title);
+    write_note(vault_dir, &note)?;
+    Ok(note)
+}
+
+/// Import pasted Markdown text as a new note.
+pub fn import_markdown_text(
+    vault_dir: &Path,
+    existing: &[Note],
+    title: &str,
+    text: &str,
+    folder: &str,
+) -> Result<Note, String> {
+    let title = title.trim();
+    let mut note = if title.is_empty() {
+        Note::from_markdown("Imported.md", text)
+    } else {
+        Note::from_markdown(&format!("{title}.md"), text)
+    };
+    if !title.is_empty() {
+        note.title = title.to_string();
+    }
+    note.title = note.title.trim().to_string();
+    if note.title.is_empty() {
+        note.title = "Imported".into();
+    }
+    note.path = unique_note_path(existing, folder, &note.title);
+    write_note(vault_dir, &note)?;
+    Ok(note)
+}
+
+/// Add demo notes to an empty vault.
+pub fn seed_vault(dir: &Path) -> Vec<Note> {
+    let mut existing = Vec::new();
+    let welcome = {
+        let mut n = Note::new(NoteType::Document, "Welcome", "Welcome.md".into());
+        n.icon = "👋".into();
+        n.favorite = true;
+        n.tags = vec!["start".into()];
+        n.body = "# Welcome to Nusty\n\nThis is a **Markdown vault**. Each note is one `.md` file in the vault folder, so you can open the same folder in Obsidian.\n\n## Try the editor\n\n- Click the **+** button in the sidebar to pick a note type: Document, Todo, Roadmap, Scratchpad, Goal, Journal or Meeting.\n- Use **File**, **View** and **Tools** in the top menu (or the KDE panel global menu on X11).\n- Press `Ctrl+K` to search notes and run commands.\n- Press `Ctrl+,` to open Settings.\n- Link notes with [[Getting Started]] and [[Welcome|wiki links]].\n\n> Tip: open **View → Reading View** (`Ctrl+Shift+R`) to see images and tables rendered.\n\n## Markdown\n\n| Feature | Works |\n| --- | --- |\n| Headings, bold, italic | Yes |\n| Lists and checkboxes | Yes |\n| Code blocks | Yes |\n| Images and tables | In Reading View |\n\n```rust\nfn main() {\n    println!(\"Hello from Nusty\");\n}\n```\n".to_string();
+        existing.push(n.clone());
+        n
+    };
+    let getting_started = {
+        let mut n = Note::new(
+            NoteType::Todo,
+            "Getting Started",
+            "Getting Started.md".into(),
+        );
+        n.tags = vec!["start".into()];
+        n.body = "- [x] Open the note type picker\n- [ ] Create a Todo note\n- [ ] Write a Document in Markdown\n- [ ] Plan a Roadmap\n- [ ] Try a Scratchpad\n".into();
+        existing.push(n.clone());
+        n
+    };
+    let mut written = Vec::new();
+    for note in [welcome, getting_started] {
+        if write_note(dir, &note).is_ok() {
+            written.push(note);
+        }
+    }
+    written
+}
+
+/// Copy a note to a new file inside the same folder.
+pub fn duplicate_note(dir: &Path, notes: &[Note], source: &Note) -> Result<Note, String> {
+    let mut copy = source.clone();
+    let title = format!("{} copy", source.title);
+    copy.title = title.clone();
+    copy.path = unique_note_path(notes, note_folder(&source.path), &title);
+    copy.favorite = false;
+    write_note(dir, &copy)?;
+    Ok(copy)
+}
+
+/// Re-export helper for other modules that convert note bodies.
+pub fn convert_type(note: &Note, to: NoteType) -> Note {
+    let mut out = note.clone();
+    out.body = convert_body(note.kind, to, &note.body);
+    out.kind = to;
+    out.icon = to.icon().to_string();
+    out
+}
+
+/// All note titles and aliases for quick link resolution.
+pub fn all_link_targets(notes: &[Note]) -> Vec<String> {
+    let mut out = Vec::new();
+    for note in notes {
+        out.push(note.title.clone());
+        out.push(note.file_stem());
+        out.extend(note.aliases.iter().cloned());
+    }
+    out
+}
+
+/// Outgoing links from a note that point to real notes in the vault.
+pub fn outgoing_links(note: &Note, vault: &Vault) -> Vec<String> {
+    let mut out = Vec::new();
+    for link in extract_wiki_links(&note.body) {
+        if let Some(target) = vault.find_by_name(&link)
+            && !out.contains(&target.path)
+        {
+            out.push(target.path.clone());
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -264,140 +369,65 @@ mod tests {
     use super::*;
 
     fn temp_dir() -> PathBuf {
-        std::env::temp_dir().join(format!("nusty_test_{}", uuid::Uuid::new_v4()))
+        std::env::temp_dir().join(format!("nusty_vault_test_{}", uuid_like()))
+    }
+
+    fn uuid_like() -> String {
+        format!(
+            "{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        )
     }
 
     #[test]
-    fn round_trip_workspace() {
+    fn vault_round_trip_with_folders() {
         let dir = temp_dir();
-        let path = dir.join("workspace.json");
+        let mut note = Note::new(NoteType::Todo, "Plan", "Projects/Plan.md".into());
+        note.body = "- [ ] one\n".into();
+        write_note(&dir, &note).unwrap();
 
-        let (seeded, was_seeded) = load_or_seed(&path).expect("seed should succeed");
-        assert!(was_seeded);
-        assert_eq!(seeded.pages.len(), 3);
-        assert_eq!(seeded.schema_version, crate::model::CURRENT_SCHEMA_VERSION);
+        let vault = load_vault(&dir);
+        assert_eq!(vault.notes.len(), 1);
+        assert_eq!(vault.notes[0].path, "Projects/Plan.md");
+        assert_eq!(vault.notes[0].kind, NoteType::Todo);
+        assert_eq!(vault.notes[0].body, "- [ ] one");
+        assert_eq!(vault.folders(), vec!["Projects".to_string()]);
+        assert!(vault.warnings.is_empty());
 
-        let (loaded, was_seeded_again) = load_or_seed(&path).expect("load should succeed");
-        assert!(!was_seeded_again);
-        assert_eq!(loaded.pages.len(), 3);
+        trash_note(&dir, "Projects/Plan.md").unwrap();
+        assert!(load_vault(&dir).notes.is_empty());
+        assert!(dir.join(".trash").exists());
 
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn corrupt_workspace_is_backed_up_not_lost() {
+    fn seed_creates_notes_once() {
         let dir = temp_dir();
-        let path = dir.join("workspace.json");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(&path, "{ not valid json").unwrap();
-
-        let err = load_or_seed(&path).expect_err("corrupt file must fail");
-        assert!(err.contains("Kept a copy"));
-
-        // A second failure in the same second must not overwrite the first copy.
-        let err2 = load_or_seed(&path).expect_err("corrupt file must still fail");
-        assert!(err2.contains("Kept a copy"));
-
-        let backups: Vec<PathBuf> = fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.contains(".corrupt-"))
-            })
-            .collect();
-        assert_eq!(backups.len(), 2);
-        for backup in &backups {
-            assert_eq!(fs::read_to_string(backup).unwrap(), "{ not valid json");
-        }
-        // The original file is left alone too.
-        assert_eq!(fs::read_to_string(&path).unwrap(), "{ not valid json");
-        assert!(latest_corrupt_backup(&path).is_some());
-
+        let seeded = seed_vault(&dir);
+        assert_eq!(seeded.len(), 2);
+        let vault = load_vault(&dir);
+        assert_eq!(vault.notes.len(), 2);
+        assert!(vault.note("Welcome.md").is_some());
         let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
-    fn save_overwrites_existing_workspace() {
+    fn import_file_gets_unique_path() {
         let dir = temp_dir();
-        let path = dir.join("workspace.json");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(&path, "old data").unwrap();
-
-        let ws = Workspace::seed_welcome_workspace();
-        save_to_path(&ws, &path).expect("save should replace old file");
-        let loaded = load_or_seed(&path).expect("load should succeed").0;
-        assert_eq!(loaded.pages.len(), 3);
-        let leftovers: Vec<_> = fs::read_dir(&dir)
-            .unwrap()
-            .filter_map(|e| e.ok())
-            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
-            .collect();
-        assert!(leftovers.is_empty());
-
+        let src_dir = temp_dir();
+        fs::create_dir_all(&src_dir).unwrap();
+        let src = src_dir.join("Ideas.md");
+        fs::write(&src, "# Ideas\n\nSome text\n").unwrap();
+        let existing = vec![Note::new(NoteType::Document, "Ideas", "Ideas.md".into())];
+        let note = import_markdown_file(&dir, &existing, &src, "").unwrap();
+        assert_eq!(note.path, "Ideas 2.md");
+        assert!(dir.join("Ideas 2.md").exists());
         let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn old_workspace_without_new_fields_loads_and_normalizes() {
-        let dir = temp_dir();
-        let path = dir.join("workspace.json");
-        fs::create_dir_all(&dir).unwrap();
-        let old = r#"{
-            "pages": [
-                {
-                    "id": "00000000-0000-0000-0000-000000000000",
-                    "parent_id": "11111111-1111-1111-1111-111111111111",
-                    "title": "Old",
-                    "icon": "📄",
-                    "tags": ["a"],
-                    "favorite": false,
-                    "blocks": [
-                        {"id": "22222222-2222-2222-2222-222222222222", "kind": "FutureBlock", "content": "hello", "checked": false, "collapsed": false, "extra": ""}
-                    ]
-                }
-            ]
-        }"#;
-        fs::write(&path, old).unwrap();
-        let (ws, seeded) = load_or_seed(&path).expect("old file should load");
-        assert!(!seeded);
-        assert_eq!(ws.schema_version, crate::model::CURRENT_SCHEMA_VERSION);
-        assert_eq!(ws.pages.len(), 1);
-        assert_eq!(ws.pages[0].parent_id, None, "orphan parent is detached");
-        assert!(!ws.pages[0].id.is_nil(), "nil id is repaired");
-        assert!(ws.pages[0].aliases.is_empty());
-        assert_eq!(
-            ws.pages[0].blocks[0].kind,
-            crate::model::BlockKind::Paragraph
-        );
-        assert_eq!(ws.pages[0].blocks[0].indent, 0);
-
-        let _ = fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn filename_sanitizing() {
-        assert_eq!(safe_markdown_filename("My Note!"), "My_Note.md");
-        assert_eq!(safe_markdown_filename("  "), "untitled.md");
-        assert_eq!(safe_markdown_filename("__"), "untitled.md");
-        assert_eq!(safe_markdown_filename("a/b"), "a_b.md");
-        assert_eq!(safe_markdown_filename("CON"), "CON_.md");
-        assert_eq!(safe_markdown_filename("note..."), "note.md");
-        let long = safe_markdown_filename(&"a".repeat(200));
-        assert_eq!(long.len(), 80 + 3);
-    }
-
-    #[test]
-    fn export_duplicate_titles_get_unique_names() {
-        let dir = temp_dir();
-        let mut used = HashSet::new();
-        let page = Page::new("Same Title", None);
-        let a = export_page_markdown_to(&page, &dir, &mut used).unwrap();
-        let b = export_page_markdown_to(&page, &dir, &mut used).unwrap();
-        assert_ne!(a, b);
-        assert!(a.ends_with("Same_Title.md"));
-        assert!(b.ends_with("Same_Title-2.md"));
-        let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(src_dir);
     }
 }

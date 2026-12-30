@@ -1,93 +1,153 @@
 # Nusty
 
-A fast, local-first, block-based note-taking desktop application built in Rust with `eframe` / `egui`.
+A fast, local-first note app in Rust with `eframe` / `egui`. Notes are plain
+Markdown files in a vault folder, and every note has a type: Document, Todo
+List, Roadmap, Scratchpad, Goal, Journal or Meeting.
+
+Version 2.0 is a full redesign. It replaces the old single-file block editor
+(`workspace.json`) with an Obsidian-style vault of `.md` files.
 
 ## Features
 
-![Interface Overview](Screenshots/Interface.png)
+- **Markdown vault**: each note is one `.md` file in the vault folder
+  (default: `<data dir>/vault`). Subfolders group notes. Extra note data lives
+  in YAML front matter, so the same folder opens in Obsidian. You can pick a
+  different folder in **Settings → Files**.
+- **Note types**: click the **+** button in the sidebar or press `Ctrl+N` to
+  open the note type picker. Type a word to filter, use the arrow keys and
+  `Enter`, or click a card. The note is created with its default title at once.
+  Change the type later from the note's **•••** menu.
+  - **Document**: one live-preview Markdown editor. Headings, bold, italic,
+    strike, inline code, links, wiki-links, quotations, bullet and numbered
+    lists, task checkboxes (`- [ ]`) and dividers are styled in place while
+    the Markdown characters stay in the text. **Reading View**
+    (`Ctrl+Shift+R`) renders images, tables, code blocks and clickable links.
+  - **Todo List**: checkboxes with a bullet style menu (**Dots**, **Numbers**,
+    **Letters**). Press `Enter` in an item to add the next item.
+  - **Roadmap**: a Now / Next / Later board with editable cards. Move cards
+    with arrows, add and remove cards.
+  - **Scratchpad**: plain monospaced text for quick thoughts. No title and no
+    formatting.
+  - **Goal**: target date, progress slider (0–100%), milestones and notes.
+  - **Journal**: dated entries, one section per day, with a
+    **+ New entry (today)** button.
+  - **Meeting**: date, attendees, notes and action items.
+- **Global menu**: **File**, **View** and **Tools** in the top bar.
+  - **File**: New Note…, New (each type), New Folder…, Import Markdown…, Save,
+    Export Current/All as Markdown, Duplicate Note, Delete Note, Reveal Vault
+    Folder, Quit.
+  - **View**: Sidebar, Split View, Reading View, Focus Mode, Theme
+    (Light/Dark/System), Zoom In/Out/Reset, Command Palette.
+  - **Tools**: Export as Markdown (current/all), Import Markdown…,
+    Appearance…, Preferences… (`Ctrl+,`), Menu & Toolbar…, Command Palette,
+    Keyboard Shortcuts.
+  - **KDE panel global menu**: set **Settings → Menu & Toolbar → Global menu**
+    to **System panel (KDE Global Menu)**. On X11 the app exports the menu over
+    DBus (`com.canonical.dbusmenu` at `/MenuBar`) and registers its window with
+    `com.canonical.AppMenu.Registrar`, which the KDE Global Menu panel applet
+    reads. This was tested with the registrar on a KDE session: the window
+    registers and the full menu tree can be read back. If the panel has no
+    Global Menu applet, or the session is Wayland (no X11 window id), the menu
+    stays in the app window. The panel display itself is not covered by the
+    automated checks.
+  - **Toolbar**: off by default. Turn on **Settings → Menu & Toolbar → Show
+    toolbar buttons** to get Sidebar, New, Search, Export, Split, Theme and
+    Settings buttons next to the menu.
+- **Settings dialog** (`Ctrl+,`): a large modal over the note with sections
+  **Appearance**, **Editor**, **Notes**, **Files**, **Menu & Toolbar**,
+  **Shortcuts** and **About**, plus **Reset settings to defaults**. Change
+  theme, accent color, font size, line spacing, editor width, sidebar width,
+  word count, status text, default note type, default todo bullet style,
+  autosave delay, delete confirmation, date format, vault folder, toolbar and
+  global menu mode. Settings are saved in a separate `settings.json`.
+- **Sidebar**: **+** new note button (opens the type picker), search box,
+  new folder, favorites, tags and the folder tree. Right-click a note to
+  duplicate, export or delete it.
+- **Command palette** (`Ctrl+K` / `Ctrl+F`): search notes by title, tags,
+  aliases and text, or type `>` for commands. Typing a new title creates a
+  Document.
+- **Wiki-links and backlinks**: `[[Page]]`, `[[Page|Alias]]`,
+  `[[Page#Heading]]`. The footer shows outgoing links and backlinks. Clicking
+  a missing link creates a Document with that title. Renaming a note updates
+  links to it.
+- **Import and export**: import `.md`, `.markdown` and `.txt` files from
+  **File → Import Markdown…**, from a modal with pasted text, or by dropping
+  files on the window (5 MB limit). **Copy Markdown** is in the **•••** menu.
+  Exports go to `<data dir>/exports/`.
+- **Undo and redo**: `Ctrl+Z`, `Ctrl+Shift+Z` / `Ctrl+Y` cover text edits,
+  creates, deletes, type changes and imports.
+- **Split view, focus mode, reading view, zoom and light/dark/system themes**.
+- **Local-first safety**: atomic writes (temp file + rename + fsync), debounced
+  autosave, and deleted notes move to `<vault>/.trash/` instead of being
+  erased.
 
-The application provides a clean, modern interface designed for efficient note management:
+## Data locations
 
-- **Local-First Storage**: Notes are stored locally as JSON (`workspace.json` in your XDG data directory) with atomic, synced writes and zero cloud latency. Save errors stay visible on the top bar and retry with backoff. If the workspace file cannot be read, the app keeps a unique backup copy and pauses saving until you choose Retry loading, Start with demo notes, or Quit. Set `NUSTY_DATA_DIR` to use a different data folder.
-- **Block-Based Editor**: Supports Text, Headings (`H1`–`H6`), Bulleted List, Numbered List, interactive To-Do checkboxes, Quote, Callout, Code Block (with language tag), collapsible Toggle, and Divider. Lists and to-dos support nesting (`Tab` / `Shift+Tab`).
-- **Markdown Support**: Blocks render Markdown while you are not editing them (`**bold**`, `*italic*`, `` `code` ``, `~~strike~~`, `[links](https://example.com)`, `[[Wiki Links|Alias]]`). Click a block to edit its Markdown source, and click outside it to see the rendered text again. Nusty supports a documented Markdown subset, not full CommonMark or a full Obsidian vault: see [docs/markdown.md](docs/markdown.md).
-- **Markdown Import**: Import `.md`, `.markdown` and `.txt` files by dropping them on the window, from the sidebar menu (**Import Markdown...**), or by pasting Markdown text. The importer reads YAML front matter (`title`, `tags`, `aliases`), H1–H6 headings, nested lists, to-dos, quotes, Obsidian callouts (`> [!NOTE]`), legacy callouts, tildes and long code fences, toggles, dividers and wiki-links. Import preserves the documented subset, but it is not a lossless backup for arbitrary Markdown.
-- **Slash Commands & Markdown Shortcuts**: Type `/` in a text block for the inline block picker, or use Markdown prefixes (`# `, `## `, `### `, `- `, `* `, `1. `, `[] `, `[x] `, `> `, `---`, ````` ``` ````) to convert blocks automatically.
-- **Fast Block Editing**: Press `Enter` to split the current block at the cursor (or add the next item in a list or to-do). Press `Ctrl+Enter` / `Cmd+Enter` to add the next line of the same block type. Press `Backspace` in an empty block to remove it. Press `Tab` / `Shift+Tab` in a list or to-do item to indent or outdent.
-- **Undo & Redo**: `Ctrl+Z` undoes text edits, block changes, page edits, deletes and imports. `Ctrl+Shift+Z` or `Ctrl+Y` redoes them.
-- **Drag-to-Reorder**: Hold and drag the 6-dot grip handle on any block to reorder it live.
-- **Nested Pages & Favorites**: Organize pages in a collapsible hierarchy with sub-pages, duplicate pages, pinned favorites, custom page icons, and tags.
-- **Wiki-Links & Backlinks**: Link between pages with `[[Page Title]]`, `[[Page Title|Alias]]` or `[[Page Title#Heading|Label]]`. Renaming a page updates links to it. Backlinks ignore code blocks and inline code. Rendered blocks make links clickable, the footer shows clickable outgoing links and automatic backlinks, and clicking a missing link creates that page. Page aliases resolve links too.
-- **Split View & Command Palette**
+Default data folder:
 
-![Split View](Screenshots/SplitView.png)
+- Linux: `~/.local/share/nusty` (set `NUSTY_DATA_DIR` to change it)
+- macOS / Windows: the standard app data folder
 
-Open two pages side by side (`Split`) or press `Ctrl+K` / `Ctrl+F` to search page titles, tags and note text, jump to a page, create a page, or run commands (`> ` for commands). Use the arrow keys and `Enter` to pick a result.
+Files:
 
-- **Markdown Export**: Export any page to `.md` with one click or `Ctrl+E`, copy a page as Markdown with **Copy Markdown**, or export all pages with `Ctrl+Shift+E`.
-- **Dark & Light Modes**: Dark and light themes are saved between sessions, along with sidebar state, the open page and split view.
-- **Shortcut List**: Press `F1` to see all keyboard shortcuts inside the app.
+- `settings.json` — user settings
+- `vault/` — your notes as `.md` files (with subfolders and `.trash/`)
+- `exports/` — Markdown exports
 
-### Obsidian interop notes
+Nusty 1.x stored blocks in `workspace.json`. Version 2 does not read that
+file. It is left untouched on disk; delete it yourself if you do not need it.
 
-Nusty still uses one block database (`workspace.json`), not a folder of `.md` files. It imports and exports common Obsidian syntax (front matter, nested lists, callouts, aliases, H4–H6, long fences), but it does not open an Obsidian vault in place. See [docs/markdown.md](docs/markdown.md) for the exact subset and limits.
+## Markdown and Obsidian interop
 
-### Keyboard Shortcuts
+Each note is a Markdown file. Document notes are plain Markdown with optional
+front matter. Other types store their data in Markdown plus front matter keys
+(`nusty-type: todo`, `todo-style`, `goal-date`, `goal-progress`,
+`meeting-date`, `attendees`). Obsidian ignores those keys. See
+[docs/markdown.md](docs/markdown.md) for the exact supported subset and limits.
+Ideas that are not done yet are listed in [docs/future.md](docs/future.md).
+
+## Keyboard shortcuts
 
 | Action | Shortcut |
 | --- | --- |
+| New note type picker | `Ctrl+N` / `Ctrl+Alt+N` |
 | Command palette or search | `Ctrl+K` / `Ctrl+F` |
-| New page | `Ctrl+N` / `Cmd+N` |
-| Save workspace | `Ctrl+S` / `Cmd+S` |
-| Export page to Markdown | `Ctrl+E` / `Cmd+E` |
-| Export all pages to Markdown | `Ctrl+Shift+E` |
-| Toggle sidebar | `Ctrl+B` / `Cmd+B` |
-| Switch light or dark theme | `Ctrl+Shift+D` / `Cmd+Shift+D` |
-| Undo | `Ctrl+Z` / `Cmd+Z` |
-| Redo | `Ctrl+Shift+Z` or `Ctrl+Y` |
-| Show keyboard shortcuts | `F1` |
-| Next item in a list or to-do | `Enter` |
-| New line of the same block type | `Ctrl+Enter` / `Cmd+Enter` |
-| Remove an empty block | `Backspace` |
-| Edit a block source | Click the block |
-| Render a block | Click outside the block |
+| Save all notes | `Ctrl+S` |
+| Export current note as Markdown | `Ctrl+E` |
+| Export all notes as Markdown | `Ctrl+Shift+E` |
+| Toggle sidebar | `Ctrl+B` |
+| Reading view | `Ctrl+Shift+R` |
+| Focus mode | `Ctrl+Shift+F` |
+| Switch light / dark theme | `Ctrl+Shift+D` |
+| Zoom in / out / reset | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
+| Settings | `Ctrl+,` |
+| Keyboard shortcuts | `F1` |
+| Undo / redo | `Ctrl+Z` / `Ctrl+Shift+Z` or `Ctrl+Y` |
+| Close dialog or palette | `Esc` |
+| Quit | `Ctrl+Q` |
 
 ## Installation
 
 ### Prebuilt binaries (GitHub Releases)
 
-Download the archive for your platform from the [latest release](https://github.com/youngcoder45/Nusty/releases/latest):
+Download the archive for your platform from the
+[latest release](https://github.com/youngcoder45/Nusty/releases/latest):
 
 - Linux x86_64: `nusty-linux.tar.gz`
 - macOS (Apple Silicon): `nusty-macos.tar.gz`
 - Windows x86_64: `nusty-windows-x86_64.zip`
 
-On Linux and macOS:
-```bash
-tar -xzf nusty-<platform>.tar.gz
-chmod +x nusty
-./nusty
-```
-
-On Windows, extract `nusty-windows-x86_64.zip` and run `nusty.exe`.
-
-The app stores your workspace in the standard user data directory, so it runs from any folder.
-
-Release notes for each version are in [CHANGELOG.md](CHANGELOG.md).
-
 ### Install with Cargo
+
 ```bash
 cargo install --git https://github.com/youngcoder45/Nusty
 nusty
 ```
 
-## Getting Started
-
-### Prerequisites
-
-- Rust toolchain (Edition 2024, `rustc` / `cargo`)
-
 ### Run Locally
+
+Requirements: a Rust toolchain (Edition 2024, `rustc` / `cargo`).
+
 ```bash
 git clone https://github.com/youngcoder45/Nusty
 cd Nusty
@@ -95,18 +155,27 @@ cargo run
 ```
 
 ### Run Tests
+
 ```bash
 cargo test
 ```
 
 ## Project Structure
 
-- `src/main.rs` — Native window entrypoint (`eframe::run_native`)
-- `src/app.rs` — Workspace UI, block editor, Markdown rendering, drag-and-drop, split view, command palette, undo/redo, and import dialog
-- `src/markdown.rs` — Markdown to blocks parser, inline Markdown parser, and Markdown block shortcuts
-- `src/model.rs` — `Workspace`, `Page`, `Block`, `BlockKind`, search, wiki-link parsing, and Markdown export
-- `src/storage.rs` — Atomic JSON persistence and `.md` file export
-- `src/style.rs` — Dark/Light color palette, font loading, and `egui` visual styling
+- `src/main.rs` — native window entrypoint (`eframe::run_native`)
+- `src/app.rs` — app state, global menu bar, toolbar, sidebar, palettes,
+  settings/dialogs, shortcuts, undo/redo, autosave
+- `src/editor.rs` — note panes: Document live editor, typed note views,
+  Reading View, Markdown reading renderer, image loading
+- `src/markdown.rs` — inline Markdown parser, line analysis, live preview
+  layout
+- `src/model.rs` — note types, note model, front matter, vault helpers,
+  structured todo/roadmap/goal/journal/meeting bodies, wiki-links
+- `src/storage.rs` — vault scanning, atomic file writes, trash, import,
+  export, seeding
+- `src/settings.rs` — settings model and `settings.json`
+- `src/global_menu.rs` — menu model and DBus menu export for the desktop panel
+- `src/style.rs` — color palette, fonts, egui theme
 
 ## License
 
