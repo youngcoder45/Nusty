@@ -29,6 +29,7 @@
 - Redesigned command palette: centered dialog with a large search field, result rows with accent bar and tint for the selected item, right-aligned type/path hints, snippets, a centered empty state and a footer hint line.
 - Redesigned new-note picker: centered dialog with header, search field, icon cards with accent tint and border for the selected type, hover states, and a footer hint line.
 - Both palettes now shrink to their content and close on backdrop click.
+- Fixed live preview list markers: bullets and task checkboxes now sit in the reserved marker space before the text instead of drawing over the first letters.
 
 ## v1.3.0
 

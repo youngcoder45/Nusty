@@ -1,17 +1,17 @@
 # Graph Report - Nusty  (2026-12-31)
 
 ## Corpus Check
-- 24 files · ~28,242 words
+- 24 files · ~28,358 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 2 file(s) not represented in the graph (top: (none) 2)
 
 ## Summary
-- 572 nodes · 1218 edges · 31 communities (25 shown, 6 thin omitted)
+- 572 nodes · 1222 edges · 29 communities (23 shown, 6 thin omitted)
 - Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 29 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `bd2868df`
+- Built from commit: `6d35f927`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -43,9 +43,7 @@
 - DbusMenu
 - ThemePref
 - Settings
-- Vault
 - unique_note_path
-- GlobalMenuMode
 - PaletteAction
 
 ## God Nodes (most connected - your core abstractions)
@@ -63,27 +61,27 @@
 ## Surprising Connections (you probably didn't know these)
 - `all_link_targets()` --references--> `Note`  [EXTRACTED]
   src/storage.rs → src/model.rs
-- `duplicate_note()` --calls--> `note_folder()`  [INFERRED]
-  src/storage.rs → src/model.rs
 - `remove_note_file()` --calls--> `rel_to_abs()`  [INFERRED]
   src/storage.rs → src/model.rs
 - `rename_note_file()` --calls--> `rel_to_abs()`  [INFERRED]
   src/storage.rs → src/model.rs
-- `PaletteAction` --references--> `MenuAction`  [EXTRACTED]
-  src/app.rs → src/global_menu.rs
+- `import_markdown_file()` --calls--> `unique_note_path()`  [INFERRED]
+  src/storage.rs → src/model.rs
+- `checklist_ui()` --references--> `TodoStyle`  [EXTRACTED]
+  src/editor.rs → src/model.rs
 
 ## Import Cycles
 - None detected.
 
-## Communities (31 total, 6 thin omitted)
+## Communities (29 total, 6 thin omitted)
 
 ### Community 0 - "model.rs"
 Cohesion: 0.06
 Nodes (44): convert_body(), document_round_trip(), file_stem_of(), goal_and_meeting_round_trip(), journal_round_trip(), NoteType, .ALL, Document (+36 more)
 
 ### Community 1 - "Note"
-Cohesion: 0.17
-Nodes (6): checkbox(), checklist_ui(), draw_checkbox(), NotesApp, Note, MacPalette
+Cohesion: 0.12
+Nodes (10): checkbox(), checklist_ui(), draw_checkbox(), NotesApp, extract_wiki_links(), Note, strip_code_for_links(), Vault (+2 more)
 
 ### Community 2 - "markdown.rs"
 Cohesion: 0.09
@@ -134,8 +132,8 @@ Cohesion: 0.50
 Nodes (3): Checklist, Related Issues, Summary
 
 ### Community 17 - "storage.rs"
-Cohesion: 0.14
-Nodes (13): rel_to_abs(), all_link_targets(), load_vault(), MAX_IMPORT_BYTES, remove_note_file(), rename_note_file(), seed_creates_notes_once(), seed_vault() (+5 more)
+Cohesion: 0.13
+Nodes (15): rel_to_abs(), all_link_targets(), import_file_gets_unique_path(), import_markdown_file(), load_vault(), MAX_IMPORT_BYTES, remove_note_file(), rename_note_file() (+7 more)
 
 ### Community 18 - "Release Notes"
 Cohesion: 0.13
@@ -158,44 +156,36 @@ Cohesion: 0.25
 Nodes (6): system_prefers_dark(), ThemePref, .ALL, Dark, Light, System
 
 ### Community 26 - "Settings"
-Cohesion: 0.29
-Nodes (5): Settings, shellexpand_home(), data_dir(), default_exports_dir(), export_notes()
-
-### Community 27 - "Vault"
-Cohesion: 0.21
-Nodes (5): extract_wiki_links(), note_folder(), strip_code_for_links(), Vault, outgoing_links()
+Cohesion: 0.18
+Nodes (7): GlobalMenuMode, .ALL, InWindow, SystemPanel, Settings, shellexpand_home(), data_dir()
 
 ### Community 28 - "unique_note_path"
-Cohesion: 0.23
-Nodes (12): sanitize_and_unique_paths(), sanitize_stem(), unique_note_path(), unique_note_path_excluding(), atomic_write(), duplicate_note(), export_note_markdown(), import_file_gets_unique_path() (+4 more)
-
-### Community 29 - "GlobalMenuMode"
-Cohesion: 0.29
-Nodes (4): GlobalMenuMode, .ALL, InWindow, SystemPanel
+Cohesion: 0.17
+Nodes (13): note_folder(), sanitize_and_unique_paths(), sanitize_stem(), unique_note_path(), unique_note_path_excluding(), atomic_write(), default_exports_dir(), duplicate_note() (+5 more)
 
 ### Community 30 - "PaletteAction"
 Cohesion: 0.57
 Nodes (6): clone_palette_action(), PaletteAction, Create, Menu, OpenNote, PaletteEntry
 
 ## Knowledge Gaps
-- **56 isolated node(s):** `Folder`, `Note`, `Document`, `Goal`, `Journal` (+51 more)
+- **56 isolated node(s):** `Wiki`, `Normal`, `Quote`, `Code`, `CodeFence` (+51 more)
   These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 207 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **6 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `NotesApp` connect `NotesApp` to `Note`, `MenuAction`, `app.rs`, `GlobalMenu`, `SettingsSection`, `Settings`, `Vault`, `GlobalMenuMode`, `PaletteAction`?**
+- **Why does `NotesApp` connect `NotesApp` to `Note`, `MenuAction`, `app.rs`, `GlobalMenu`, `SettingsSection`, `Settings`, `PaletteAction`?**
   _High betweenness centrality (0.132) - this node is a cross-community bridge._
-- **What connects `Folder`, `Note`, `Document` to the rest of the system?**
+- **What connects `Wiki`, `Normal`, `Quote` to the rest of the system?**
   _56 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `model.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.06284153005464481 - nodes in this community are weakly interconnected._
 - **Why does `MenuAction` connect `MenuAction` to `model.rs`, `Note`, `NotesApp`, `app.rs`, `GlobalMenu`, `Shared`, `global_menu.rs`, `MenuEntry`, `SettingsSection`, `ThemePref`, `PaletteAction`?**
   _High betweenness centrality (0.092) - this node is a cross-community bridge._
+- **Should `Note` be split into smaller, more focused modules?**
+  _Cohesion score 0.11794871794871795 - nodes in this community are weakly interconnected._
+- **Why does `Note` connect `Note` to `model.rs`, `NotesApp`, `app.rs`, `storage.rs`, `unique_note_path`?**
+  _High betweenness centrality (0.079) - this node is a cross-community bridge._
 - **Should `markdown.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.08953900709219859 - nodes in this community are weakly interconnected._
-- **Why does `Note` connect `Note` to `model.rs`, `NotesApp`, `app.rs`, `storage.rs`, `Settings`, `Vault`, `unique_note_path`?**
-  _High betweenness centrality (0.078) - this node is a cross-community bridge._
-- **Should `NotesApp` be split into smaller, more focused modules?**
-  _Cohesion score 0.08058608058608059 - nodes in this community are weakly interconnected._

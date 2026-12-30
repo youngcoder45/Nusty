@@ -439,9 +439,20 @@ impl NotesApp {
             if line_idx < infos.len() && first_row_of_line {
                 let info = infos[line_idx];
                 let rect = row.rect.translate(origin.to_vec2());
+                // Marker bounds come from the glyphs so the drawn checkbox or
+                // bullet stays in the hidden marker area before the text.
+                let x_at =
+                    |idx: usize| -> Option<f32> { row.glyphs.get(idx).map(|g| origin.x + g.pos.x) };
+                let marker_start = x_at(info.indent_chars).unwrap_or(rect.left());
+                let marker_end = x_at(info.marker_chars).unwrap_or_else(|| {
+                    row.glyphs
+                        .get(info.marker_chars.saturating_sub(1))
+                        .map(|g| origin.x + g.pos.x + g.advance_width)
+                        .unwrap_or(marker_start + font_size * 0.8)
+                });
                 match info.kind {
                     markdown::LineKind::Task { checked, .. } => {
-                        let x = rect.left() + info.indent_chars as f32 * font_size * 0.28 + 2.0;
+                        let x = (marker_end - 20.0).max(marker_start);
                         let cb = egui::Rect::from_min_size(
                             pos2(x, rect.center().y - 8.0),
                             vec2(16.0, 16.0),
@@ -453,10 +464,9 @@ impl NotesApp {
                         }
                     }
                     markdown::LineKind::Bullet { .. } => {
-                        let x = rect.left()
-                            + info.indent_chars as f32 * font_size * 0.28
-                            + font_size * 0.32;
-                        painter.circle_filled(pos2(x, rect.center().y), 2.6, pal.accent);
+                        let radius = (font_size * 0.16).clamp(2.0, 3.4);
+                        let x = marker_start + (marker_end - marker_start) * 0.42;
+                        painter.circle_filled(pos2(x, rect.center().y), radius, pal.accent);
                     }
                     markdown::LineKind::Rule => {
                         let y = rect.center().y;

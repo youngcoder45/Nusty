@@ -948,6 +948,14 @@ pub fn live_layout(
             LineKind::Task { .. } | LineKind::Bullet { .. } | LineKind::Rule => {
                 let checked = matches!(info.kind, LineKind::Task { checked: true, .. });
                 let hidden = hidden_format(Some(base_line_h));
+                // Keep the width of the list marker so the text starts after
+                // the space where the checkbox or bullet is drawn.
+                let marker_fmt = TextFormat {
+                    font_id: FontId::new(base_size, FontFamily::Proportional),
+                    color: Color32::TRANSPARENT,
+                    line_height: Some(base_line_h),
+                    ..Default::default()
+                };
                 let mut w = Writer::new(&mut job);
                 let indent = info.indent_chars.min(prefix_len);
                 if indent > 0 {
@@ -964,7 +972,7 @@ pub fn live_layout(
                 }
                 if prefix_len > indent {
                     let p: String = chars[indent..prefix_len].iter().collect();
-                    w.push(&p, hidden.clone());
+                    w.push(&p, marker_fmt);
                 }
                 w.finish();
                 if prefix_len < chars.len() {
