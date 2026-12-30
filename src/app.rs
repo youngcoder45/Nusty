@@ -83,7 +83,6 @@ pub(crate) enum SidebarRow {
         path: String,
         depth: usize,
         expanded: bool,
-        count: usize,
     },
     Note {
         path: String,
@@ -932,12 +931,14 @@ impl NotesApp {
         egui::TopBottomPanel::top("top_bar")
             .frame(
                 egui::Frame::new()
-                    .fill(pal.canvas_bg)
+                    .fill(pal.sidebar_bg)
                     .stroke(Stroke::new(1.0_f32, pal.hairline))
-                    .inner_margin(Margin::symmetric(10, 5)),
+                    .inner_margin(Margin::symmetric(12, 7)),
             )
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
+                let origin_left = ui.cursor().left();
+                let full_w = ui.available_width();
+                let row = ui.horizontal(|ui| {
                     if !system_active {
                         ui.spacing_mut().button_padding = vec2(8.0, 4.0);
                         for entry in &entries {
@@ -999,19 +1000,21 @@ impl NotesApp {
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if self.settings.show_status {
-                            let (status, color) = if let Some(err) = &self.save_error {
-                                (err.as_str(), Color32::from_rgb(255, 120, 120))
-                            } else if self.dirty_since.is_some() {
-                                ("Saving…", pal.text_secondary)
-                            } else {
-                                (self.status_message.as_str(), pal.text_secondary)
-                            };
-                            ui.label(RichText::new(status).small().color(color))
-                                .on_hover_text(status);
+                        if sidebar_toggle_button(ui, &pal).clicked() {
+                            action = Some(MenuAction::ToggleSidebar);
                         }
                     });
                 });
+                if !self.settings.show_toolbar {
+                    let pill_w = (full_w - 460.0).clamp(200.0, 380.0);
+                    let pill = egui::Rect::from_center_size(
+                        pos2(origin_left + full_w * 0.5, row.response.rect.center().y),
+                        vec2(pill_w, 32.0),
+                    );
+                    if let Some(a) = top_search_pill(ui, pill, &pal, self.settings.font_size) {
+                        action = Some(a);
+                    }
+                }
             });
 
         if self.settings.global_menu == GlobalMenuMode::SystemPanel {
@@ -1020,6 +1023,60 @@ impl NotesApp {
         if let Some(a) = action {
             self.pending_action = Some(a);
         }
+    }
+
+    fn render_status_bar(&mut self, ctx: &egui::Context) {
+        if self.focus_mode {
+            return;
+        }
+        let pal = self.pal();
+        let has_error = self.save_error.is_some();
+        let (text, dot) = if let Some(err) = &self.save_error {
+            (err.clone(), Color32::from_rgb(255, 110, 110))
+        } else if self.dirty_since.is_some() {
+            ("Saving…".to_string(), Color32::from_rgb(255, 190, 100))
+        } else {
+            ("Saved locally".to_string(), Color32::from_rgb(52, 199, 89))
+        };
+        let words = if self.settings.show_word_count {
+            self.active_path
+                .as_deref()
+                .and_then(|p| self.vault.note(p))
+                .map(|n| format!("{} words", n.word_count()))
+        } else {
+            None
+        };
+        let small = (self.settings.font_size - 3.0).max(10.0);
+        egui::TopBottomPanel::bottom("status_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(pal.sidebar_bg)
+                    .stroke(Stroke::new(1.0_f32, pal.hairline))
+                    .inner_margin(Margin::symmetric(14, 6)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if self.settings.show_status || has_error {
+                        let (r, _) = ui.allocate_exact_size(vec2(9.0, 9.0), egui::Sense::hover());
+                        ui.painter().circle_filled(r.center(), 3.5, dot);
+                        ui.add_space(1.0);
+                        let color = if has_error { dot } else { pal.text_secondary };
+                        ui.label(RichText::new(&text).size(small).color(color))
+                            .on_hover_text(self.status_message.clone());
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(
+                            RichText::new("Markdown")
+                                .size(small)
+                                .color(pal.text_secondary),
+                        );
+                        if let Some(words) = words {
+                            ui.label(RichText::new("·").size(small).color(pal.text_secondary));
+                            ui.label(RichText::new(words).size(small).color(pal.text_secondary));
+                        }
+                    });
+                });
+            });
     }
 
     // ------------------------------------------------------------------
@@ -1049,23 +1106,11 @@ impl NotesApp {
                 .collect();
             subs.sort();
             for f in subs {
-                let count = filtered
-                    .iter()
-                    .filter(|n| {
-                        n.folder() == f.as_str() || n.folder().starts_with(&format!("{f}/"))
-                    })
-                    .count();
-                if count == 0 && !filtered.is_empty() && filtered.len() < 100000 {
-                    // keep empty folders out only when a search hides all notes
-                }
                 let expanded = !collapsed.contains(f);
-                let name = f.rsplit('/').next().unwrap_or(f).to_string();
-                let _ = name;
                 rows.push(SidebarRow::Folder {
                     path: f.clone(),
                     depth,
                     expanded,
-                    count,
                 });
                 if expanded {
                     children(rows, filtered, folders, f, depth + 1, collapsed);
@@ -1097,6 +1142,7 @@ impl NotesApp {
         }
         let pal = self.pal();
         let width = self.settings.sidebar_width.clamp(190.0, 440.0);
+        let fs = self.settings.font_size;
         egui::SidePanel::left("sidebar")
             .resizable(false)
             .exact_width(width)
@@ -1104,53 +1150,64 @@ impl NotesApp {
                 egui::Frame::new()
                     .fill(pal.sidebar_bg)
                     .stroke(Stroke::new(1.0_f32, pal.hairline))
-                    .inner_margin(Margin::symmetric(10, 8)),
+                    .inner_margin(Margin::symmetric(10, 10)),
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let plus = egui::Button::new(
-                        RichText::new("+")
-                            .size(self.settings.font_size + 5.0)
-                            .strong(),
-                    )
-                    .fill(pal.accent)
-                    .stroke(Stroke::NONE)
-                    .corner_radius(CornerRadius::same(8))
-                    .min_size(vec2(32.0, 28.0));
-                    if ui
-                        .add(plus)
-                        .on_hover_text("New note — choose a type (Ctrl+N)")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::NewNotePicker);
-                    }
-                    let search_w = (ui.available_width() - 4.0).max(60.0);
-                    ui.add(
-                        TextEdit::singleline(&mut self.sidebar_search)
-                            .hint_text("Search notes…")
-                            .desired_width(search_w)
-                            .font(FontId::proportional(self.settings.font_size - 1.0)),
+                    ui.label(RichText::new("📖").size(fs + 1.0).color(pal.accent));
+                    ui.label(
+                        RichText::new("My notebook")
+                            .size(fs + 0.5)
+                            .strong()
+                            .color(pal.text_primary),
                     );
-                });
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(egui::Button::new(RichText::new("+ Folder").small()).frame(false))
-                        .on_hover_text("New folder")
-                        .clicked()
-                    {
-                        self.pending_action = Some(MenuAction::NewFolder);
-                    }
-                    let n = self.vault.notes.len();
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(
-                            RichText::new(format!("{n} notes"))
-                                .small()
-                                .color(pal.text_secondary),
-                        );
+                        let plus = egui::Button::new(
+                            RichText::new("+")
+                                .size(fs + 4.0)
+                                .strong()
+                                .color(contrast_text(pal.accent)),
+                        )
+                        .fill(pal.accent)
+                        .stroke(Stroke::NONE)
+                        .corner_radius(CornerRadius::same(8))
+                        .min_size(vec2(28.0, 26.0));
+                        if ui
+                            .add(plus)
+                            .on_hover_text("New note — choose a type (Ctrl+N)")
+                            .clicked()
+                        {
+                            self.pending_action = Some(MenuAction::NewNotePicker);
+                        }
                     });
                 });
-                ui.separator();
+                if !self.sidebar_search.is_empty() {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        egui::Frame::new()
+                            .fill(mix(pal.sidebar_bg, pal.accent, 0.22))
+                            .corner_radius(CornerRadius::same(7))
+                            .inner_margin(Margin::symmetric(9, 4))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(format!("Filter: {}", self.sidebar_search))
+                                        .size(fs - 3.0)
+                                        .color(pal.text_primary),
+                                );
+                            });
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("×").color(pal.text_secondary))
+                                    .frame(false),
+                            )
+                            .on_hover_text("Clear filter")
+                            .clicked()
+                        {
+                            self.sidebar_search.clear();
+                        }
+                    });
+                }
+                ui.add_space(8.0);
 
                 // Favorites
                 let favs: Vec<(String, String, String)> = self
@@ -1161,65 +1218,92 @@ impl NotesApp {
                     .map(|n| {
                         (
                             n.path.clone(),
-                            format!("{} {}", n.icon, n.display_title()),
-                            format!("{} {}", n.kind.label(), n.path),
+                            n.display_title().to_string(),
+                            format!("{} · {}", n.kind.label(), n.path),
                         )
                     })
                     .collect();
                 if !favs.is_empty() {
-                    ui.label(
-                        RichText::new("FAVORITES")
-                            .small()
-                            .strong()
-                            .color(pal.text_secondary),
-                    );
-                    for (path, label, tip) in favs {
+                    sidebar_section(ui, &pal, "FAVORITES");
+                    for (path, title, tip) in favs {
                         let selected = self.active_path.as_deref() == Some(path.as_str());
-                        let resp = ui.selectable_label(
+                        let resp = sidebar_row(
+                            ui,
+                            &pal,
+                            0.0,
+                            "★",
+                            fs * 1.1,
+                            pal.accent,
+                            &title,
                             selected,
-                            RichText::new(label).size(self.settings.font_size - 1.0),
-                        );
-                        let resp = resp.on_hover_text(tip);
+                            fs - 1.0,
+                        )
+                        .on_hover_text(tip);
                         if resp.clicked() {
                             self.select_note(&path);
                         }
                         self.note_context_menu(resp, &path);
                     }
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                 }
 
                 // Tags
                 let tags = self.vault.all_tags();
                 if !tags.is_empty() {
-                    ui.label(
-                        RichText::new("TAGS")
-                            .small()
-                            .strong()
-                            .color(pal.text_secondary),
-                    );
+                    sidebar_section(ui, &pal, "TAGS");
                     ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
                         for tag in tags {
-                            if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new(format!("#{tag}")).small().color(pal.accent),
-                                    )
-                                    .frame(false),
-                                )
-                                .clicked()
-                            {
+                            let btn = egui::Button::new(
+                                RichText::new(format!("#{tag}"))
+                                    .size(fs - 3.5)
+                                    .color(pal.accent),
+                            )
+                            .fill(mix(pal.sidebar_bg, pal.accent, 0.10))
+                            .stroke(Stroke::new(1.0_f32, pal.hairline))
+                            .corner_radius(CornerRadius::same(9));
+                            if ui.add(btn).clicked() {
                                 self.sidebar_search = format!("#{tag}");
                             }
                         }
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(8.0);
                 }
+
+                // Pages header with new folder action
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("PAGES")
+                            .size(10.5)
+                            .strong()
+                            .color(pal.text_secondary),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("+ Folder")
+                                        .size(fs - 4.0)
+                                        .color(pal.text_secondary),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text("New folder")
+                            .clicked()
+                        {
+                            self.pending_action = Some(MenuAction::NewFolder);
+                        }
+                    });
+                });
+                ui.add_space(2.0);
 
                 // Tree
                 ScrollArea::vertical()
                     .id_salt("sidebar_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
                         let rows = self.sidebar_rows();
                         if rows.is_empty() {
                             ui.add_space(8.0);
@@ -1235,55 +1319,56 @@ impl NotesApp {
                                     path,
                                     depth,
                                     expanded,
-                                    count,
                                 } => {
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(depth as f32 * 12.0);
-                                        let arrow = if expanded { "▾" } else { "▸" };
-                                        let name = path.rsplit('/').next().unwrap_or(&path);
-                                        let label = format!("{arrow} 📁 {name}  ({count})");
-                                        if ui
-                                            .add(
-                                                egui::Button::new(
-                                                    RichText::new(label)
-                                                        .size(self.settings.font_size - 1.0)
-                                                        .color(pal.text_primary),
-                                                )
-                                                .frame(false),
-                                            )
-                                            .clicked()
-                                            && !self.collapsed_folders.remove(&path)
-                                        {
-                                            self.collapsed_folders.insert(path.clone());
-                                        }
-                                    });
+                                    let name = path.rsplit('/').next().unwrap_or(&path);
+                                    let chevron = if expanded { "▾" } else { "▸" };
+                                    let label = format!("📁 {name}");
+                                    let resp = sidebar_row(
+                                        ui,
+                                        &pal,
+                                        depth as f32 * 14.0,
+                                        chevron,
+                                        13.0,
+                                        pal.text_secondary,
+                                        &label,
+                                        false,
+                                        fs - 1.0,
+                                    );
+                                    if resp.clicked() && !self.collapsed_folders.remove(&path) {
+                                        self.collapsed_folders.insert(path.clone());
+                                    }
                                 }
                                 SidebarRow::Note { path, depth } => {
                                     let Some(note) = self.vault.note(&path).cloned() else {
                                         continue;
                                     };
-                                    ui.horizontal(|ui| {
-                                        ui.add_space(depth as f32 * 12.0 + 4.0);
-                                        let selected =
-                                            self.active_path.as_deref() == Some(path.as_str());
-                                        let label =
-                                            format!("{} {}", note.icon, note.display_title());
-                                        let resp = ui
-                                            .selectable_label(
-                                                selected,
-                                                RichText::new(label)
-                                                    .size(self.settings.font_size - 1.0),
-                                            )
-                                            .on_hover_text(format!(
-                                                "{} · {}",
-                                                note.kind.label(),
-                                                note.path
-                                            ));
-                                        if resp.clicked() {
-                                            self.select_note(&path);
-                                        }
-                                        self.note_context_menu(resp, &path);
-                                    });
+                                    let selected =
+                                        self.active_path.as_deref() == Some(path.as_str());
+                                    let title = note.display_title().to_string();
+                                    let icon = note.icon.clone();
+                                    let resp =
+                                        sidebar_row(
+                                            ui,
+                                            &pal,
+                                            depth as f32 * 14.0 + 2.0,
+                                            &icon,
+                                            fs * 1.2,
+                                            if selected {
+                                                pal.accent
+                                            } else {
+                                                pal.text_secondary
+                                            },
+                                            &title,
+                                            selected,
+                                            fs - 1.0,
+                                        )
+                                        .on_hover_text(
+                                            format!("{} · {}", note.kind.label(), note.path),
+                                        );
+                                    if resp.clicked() {
+                                        self.select_note(&path);
+                                    }
+                                    self.note_context_menu(resp, &path);
                                 }
                             }
                         }
@@ -1968,7 +2053,8 @@ impl NotesApp {
                 "Used for links, selection and primary buttons",
                 |ui| {
                     let presets = [
-                        "#0A84FF", "#34C759", "#FF9F0A", "#FF375F", "#BF5AF2", "#5E5CE6", "#64D2FF",
+                        "#2DD4BF", "#0A84FF", "#34C759", "#FF9F0A", "#FF375F", "#BF5AF2",
+                        "#5E5CE6", "#64D2FF",
                     ];
                     for hex in presets.iter().rev() {
                         let col = crate::settings::parse_hex_color(hex)
@@ -2039,7 +2125,7 @@ impl NotesApp {
             changed |= ui
                 .checkbox(
                     &mut self.settings.show_status,
-                    "Show status text in the top bar",
+                    "Show status text in the bottom bar",
                 )
                 .changed();
         });
@@ -2895,6 +2981,7 @@ impl eframe::App for NotesApp {
         self.handle_dropped_files(ctx);
 
         self.render_top_bar(ctx);
+        self.render_status_bar(ctx);
         self.render_sidebar(ctx);
         self.render_central(ctx);
         self.render_modals(ctx);
@@ -3014,6 +3101,171 @@ fn modal_backdrop(dark: bool) -> Color32 {
     } else {
         Color32::from_rgba_unmultiplied(15, 23, 42, 70)
     }
+}
+
+fn sidebar_toggle_button(ui: &mut Ui, pal: &MacPalette) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(30.0, 28.0), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if resp.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(8), pal.hover_bg);
+        }
+        let r = egui::Rect::from_center_size(rect.center(), vec2(17.0, 14.0));
+        let col = if resp.hovered() {
+            pal.text_primary
+        } else {
+            pal.text_secondary
+        };
+        painter.rect_stroke(
+            r,
+            CornerRadius::same(3),
+            Stroke::new(1.4_f32, col),
+            egui::StrokeKind::Inside,
+        );
+        painter.line_segment(
+            [
+                pos2(r.left() + 6.0, r.top() + 1.0),
+                pos2(r.left() + 6.0, r.bottom() - 1.0),
+            ],
+            Stroke::new(1.4_f32, col),
+        );
+    }
+    resp.on_hover_text("Toggle sidebar (Ctrl+B)")
+}
+
+fn top_search_pill(
+    ui: &mut Ui,
+    pill: egui::Rect,
+    pal: &MacPalette,
+    font_size: f32,
+) -> Option<MenuAction> {
+    if !ui.is_rect_visible(pill) {
+        return None;
+    }
+    let resp = ui.interact(pill, Id::new("top_search_pill"), egui::Sense::click());
+    let hovered = resp.hovered();
+    let painter = ui.painter().clone();
+    painter.rect_filled(pill, CornerRadius::same(10), pal.canvas_bg);
+    painter.rect_stroke(
+        pill,
+        CornerRadius::same(10),
+        Stroke::new(1.0_f32, if hovered { pal.accent } else { pal.hairline }),
+        egui::StrokeKind::Inside,
+    );
+    let ic = pos2(pill.left() + 16.0, pill.center().y - 1.0);
+    let icon_col = if hovered {
+        pal.text_primary
+    } else {
+        pal.text_secondary
+    };
+    painter.circle_stroke(ic, 4.2, Stroke::new(1.4_f32, icon_col));
+    painter.line_segment(
+        [pos2(ic.x + 3.0, ic.y + 3.0), pos2(ic.x + 6.2, ic.y + 6.2)],
+        Stroke::new(1.4_f32, icon_col),
+    );
+    painter.text(
+        pos2(pill.left() + 30.0, pill.center().y),
+        Align2::LEFT_CENTER,
+        "Find a note...",
+        FontId::proportional((font_size - 0.5).max(11.0)),
+        pal.text_secondary,
+    );
+    let key_rect = egui::Rect::from_min_size(
+        pos2(pill.right() - 48.0, pill.center().y - 9.5),
+        vec2(38.0, 19.0),
+    );
+    painter.rect_filled(key_rect, CornerRadius::same(5), pal.surface_bg);
+    painter.rect_stroke(
+        key_rect,
+        CornerRadius::same(5),
+        Stroke::new(1.0_f32, pal.hairline),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        key_rect.center(),
+        Align2::CENTER_CENTER,
+        "Ctrl K",
+        FontId::proportional((font_size - 4.5).max(9.0)),
+        pal.text_secondary,
+    );
+    let resp = resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Search notes and commands (Ctrl+K)");
+    if resp.clicked() {
+        Some(MenuAction::CommandPalette)
+    } else {
+        None
+    }
+}
+
+fn sidebar_section(ui: &mut Ui, pal: &MacPalette, text: &str) {
+    ui.add_space(4.0);
+    ui.label(
+        RichText::new(text)
+            .size(10.5)
+            .strong()
+            .color(pal.text_secondary),
+    );
+    ui.add_space(2.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sidebar_row(
+    ui: &mut Ui,
+    pal: &MacPalette,
+    indent: f32,
+    icon: &str,
+    icon_w: f32,
+    icon_color: Color32,
+    label: &str,
+    selected: bool,
+    font_size: f32,
+) -> egui::Response {
+    let h = (font_size + 14.0).max(28.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), h), egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        if selected {
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(8),
+                mix(pal.sidebar_bg, pal.accent, 0.22),
+            );
+            let bar = egui::Rect::from_min_size(
+                pos2(rect.left(), rect.top() + 6.0),
+                vec2(2.5, rect.height() - 12.0),
+            );
+            painter.rect_filled(bar, CornerRadius::same(2), pal.accent);
+        } else if resp.hovered() {
+            painter.rect_filled(rect, CornerRadius::same(8), pal.hover_bg);
+        }
+        let x = rect.left() + 10.0 + indent;
+        let text_x = if icon.is_empty() {
+            x
+        } else {
+            painter.text(
+                pos2(x, rect.center().y),
+                Align2::LEFT_CENTER,
+                icon,
+                FontId::proportional(font_size),
+                icon_color,
+            );
+            x + icon_w
+        };
+        let max_w = (rect.right() - 8.0 - text_x).max(40.0);
+        let galley = painter.layout(
+            truncate_chars(label, 42),
+            FontId::proportional(font_size),
+            pal.text_primary,
+            max_w,
+        );
+        painter.galley(
+            pos2(text_x, rect.center().y - galley.size().y * 0.5),
+            galley,
+            pal.text_primary,
+        );
+    }
+    resp
 }
 
 fn mix(a: Color32, b: Color32, t: f32) -> Color32 {

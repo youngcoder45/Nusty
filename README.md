@@ -5,7 +5,8 @@ Markdown files in a vault folder, and every note has a type: Document, Todo
 List, Roadmap, Scratchpad, Goal, Journal or Meeting.
 
 Version 2.0 is a full redesign. It replaces the old single-file block editor
-(`workspace.json`) with an Obsidian-style vault of `.md` files.
+(`workspace.json`) with an Obsidian-style vault of `.md` files, and gives the
+app a modern dark navy look with a teal accent (changeable in Settings).
 
 ## Features
 
@@ -32,6 +33,15 @@ Version 2.0 is a full redesign. It replaces the old single-file block editor
   - **Journal**: dated entries, one section per day, with a
     **+ New entry (today)** button.
   - **Meeting**: date, attendees, notes and action items.
+- **Layout**: a dark navy theme with deep sidebar, top bar with **File / View /
+  Tools** on the left, a centered **Find a note...** search pill (`Ctrl K`), and
+  a sidebar toggle icon on the right. The sidebar shows **My notebook**, a
+  **+** new note button, **FAVORITES**, **TAGS** and a **PAGES** folder tree
+  with rounded rows and a teal highlight for the open note. The note pane
+  shows a breadcrumb, a large title, tag pills, a hairline, the content, and
+  links/backlinks below. The bottom status bar shows a green dot with **Saved
+  locally** (or **Saving…** / an error) on the left and **Markdown** with the
+  word count on the right.
 - **Global menu**: **File**, **View** and **Tools** in the top bar.
   - **File**: New Note…, New (each type), New Folder…, Import Markdown…, Save,
     Export Current/All as Markdown, Duplicate Note, Delete Note, Reveal Vault

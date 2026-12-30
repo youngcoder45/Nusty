@@ -31,6 +31,14 @@
 - Both palettes now shrink to their content and close on backdrop click.
 - Fixed live preview list markers: bullets and task checkboxes now sit in the reserved marker space before the text instead of drawing over the first letters.
 
+### New look
+
+- New dark navy palette (sidebar `#131522`, canvas `#0F111C`, cards `#1B1F30`) with a teal accent (`#2DD4BF`) as the default. Teal is now the first accent swatch in Settings → Appearance. Existing `settings.json` files keep their saved accent. Light mode uses matching cool grey tones.
+- Top bar: File / View / Tools on the left, centered rounded **Find a note...** search pill with a `Ctrl K` key cap (opens the command palette), and a sidebar toggle icon on the right. The status text moved out of the top bar.
+- Sidebar: **My notebook** header with a book icon and a `+` new note button, filter chip when a tag filter is active, **FAVORITES**, **TAGS** pills, and a **PAGES** section with a `+ Folder` action. Note and folder rows are full-width rounded rows with hover, an accent bar and tint for the active note. The sidebar search box was removed; the top search pill / command palette handles search, and tag clicks filter with a clearable chip.
+- Note pane: breadcrumb (`My notebook / folder or type`), large bold editable title, rounded tag pills, hairline divider. Word count moved to the bottom status bar; links and backlinks stay under the note.
+- New bottom status bar: green dot with **Saved locally** (hover shows the last status message), **Saving…** while edits are pending, and **Markdown** plus word count on the right.
+
 ## v1.3.0
 
 ### For Obsidian-style notes

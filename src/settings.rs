@@ -99,7 +99,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemePref::System,
-            accent: "#0A84FF".to_string(),
+            accent: "#2DD4BF".to_string(),
             font_size: 15.0,
             line_spacing: 1.45,
             editor_width: 780.0,

@@ -24,29 +24,29 @@ impl MacPalette {
     pub fn for_mode(dark: bool) -> Self {
         if dark {
             Self {
-                sidebar_bg: Color32::from_rgb(30, 30, 34),
-                canvas_bg: Color32::from_rgb(22, 22, 24),
-                surface_bg: Color32::from_rgb(38, 38, 43),
-                hover_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 16),
-                pill_selected_bg: Color32::from_rgba_unmultiplied(10, 132, 255, 42),
-                hairline: Color32::from_rgb(36, 36, 40),
-                accent: Color32::from_rgb(10, 132, 255),
-                text_primary: Color32::from_rgb(242, 242, 247),
-                text_secondary: Color32::from_rgb(142, 142, 147),
-                code_bg: Color32::from_rgb(17, 17, 20),
+                sidebar_bg: Color32::from_rgb(19, 21, 34),
+                canvas_bg: Color32::from_rgb(15, 17, 28),
+                surface_bg: Color32::from_rgb(27, 31, 48),
+                hover_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 14),
+                pill_selected_bg: Color32::from_rgba_unmultiplied(45, 212, 191, 44),
+                hairline: Color32::from_rgb(38, 43, 64),
+                accent: Color32::from_rgb(45, 212, 191),
+                text_primary: Color32::from_rgb(236, 239, 250),
+                text_secondary: Color32::from_rgb(144, 150, 174),
+                code_bg: Color32::from_rgb(11, 13, 22),
             }
         } else {
             Self {
-                sidebar_bg: Color32::from_rgb(242, 242, 247),
+                sidebar_bg: Color32::from_rgb(244, 246, 251),
                 canvas_bg: Color32::from_rgb(255, 255, 255),
-                surface_bg: Color32::from_rgb(248, 248, 250),
-                hover_bg: Color32::from_rgba_unmultiplied(0, 0, 0, 12),
-                pill_selected_bg: Color32::from_rgba_unmultiplied(0, 122, 255, 28),
-                hairline: Color32::from_rgb(232, 232, 237),
-                accent: Color32::from_rgb(0, 122, 255),
-                text_primary: Color32::from_rgb(28, 28, 30),
-                text_secondary: Color32::from_rgb(110, 110, 115),
-                code_bg: Color32::from_rgb(245, 245, 248),
+                surface_bg: Color32::from_rgb(248, 250, 253),
+                hover_bg: Color32::from_rgba_unmultiplied(15, 23, 42, 12),
+                pill_selected_bg: Color32::from_rgba_unmultiplied(13, 148, 136, 34),
+                hairline: Color32::from_rgb(226, 232, 240),
+                accent: Color32::from_rgb(13, 148, 136),
+                text_primary: Color32::from_rgb(24, 28, 44),
+                text_secondary: Color32::from_rgb(100, 110, 132),
+                code_bg: Color32::from_rgb(245, 247, 251),
             }
         }
     }
@@ -177,7 +177,7 @@ pub fn palette_with_accent(dark: bool, accent: Color32) -> MacPalette {
         accent.r(),
         accent.g(),
         accent.b(),
-        if dark { 48 } else { 34 },
+        if dark { 40 } else { 30 },
     );
     p
 }

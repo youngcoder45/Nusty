@@ -135,25 +135,27 @@ impl NotesApp {
                         ui.add_space(8.0);
                         let mut note = orig.clone();
 
+                        let crumb_size = (font_size - 2.0).max(10.5);
                         if note.kind == NoteType::Scratchpad {
                             ui.horizontal(|ui| {
                                 ui.label(
-                                    RichText::new(format!("{}  Scratchpad", note.icon))
-                                        .small()
+                                    RichText::new(format!("{}  /  Scratchpad", note.icon))
+                                        .size(crumb_size)
                                         .color(pal.text_secondary),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     self.note_menu(ui, &orig, &mut note, pane_idx, &pal);
                                 });
                             });
-                            ui.add_space(4.0);
+                            ui.add_space(8.0);
                         } else {
                             let mut commit_title = false;
+                            // Breadcrumb: notebook / folder, with the note menu on the right.
                             ui.horizontal(|ui| {
                                 if ui
                                     .add(
                                         egui::Button::new(
-                                            RichText::new(&note.icon).size(font_size * 1.35),
+                                            RichText::new(&note.icon).size(font_size * 1.1),
                                         )
                                         .frame(false),
                                     )
@@ -162,58 +164,79 @@ impl NotesApp {
                                 {
                                     self.open_details(&orig);
                                 }
-                                let mut te = self.title_edit[pane_idx].clone();
-                                if te.path.as_deref() != Some(path) {
-                                    te.path = Some(path.to_string());
-                                    te.buf = note.title.clone();
-                                }
-                                let resp = ui.add(
-                                    TextEdit::singleline(&mut te.buf)
-                                        .id(Id::new(("note_title", pane_idx)))
-                                        .frame(false)
-                                        .font(FontId::proportional(font_size * 1.7))
-                                        .hint_text("Untitled")
-                                        .desired_width((width - 130.0).max(120.0)),
+                                ui.label(
+                                    RichText::new("My notebook")
+                                        .size(crumb_size)
+                                        .color(pal.text_secondary),
                                 );
-                                if resp.lost_focus() {
-                                    commit_title = true;
-                                }
+                                ui.label(RichText::new("/").size(crumb_size).color(pal.hairline));
+                                let crumb = if note.folder().is_empty() {
+                                    note.kind.label().to_string()
+                                } else {
+                                    note.folder()
+                                };
+                                ui.label(
+                                    RichText::new(crumb)
+                                        .size(crumb_size)
+                                        .color(pal.text_secondary),
+                                );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     self.note_menu(ui, &orig, &mut note, pane_idx, &pal);
                                 });
-                                if commit_title {
-                                    let t = te.buf.trim().replace('\n', " ");
-                                    if !t.is_empty() && t != note.title {
-                                        note.title = t;
-                                    }
-                                    te.buf = note.title.clone();
-                                }
-                                self.title_edit[pane_idx] = te;
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} {}",
-                                        note.kind.icon(),
-                                        note.kind.label()
-                                    ))
-                                    .small()
-                                    .color(pal.text_secondary),
-                                );
-                                if !note.folder().is_empty() {
-                                    ui.label(
-                                        RichText::new(format!("· {}", note.folder()))
-                                            .small()
-                                            .color(pal.text_secondary),
-                                    );
-                                }
-                                for tag in &note.tags {
-                                    ui.label(
-                                        RichText::new(format!("#{tag}")).small().color(pal.accent),
-                                    );
-                                }
                             });
                             ui.add_space(6.0);
+                            // Large editable title.
+                            let mut te = self.title_edit[pane_idx].clone();
+                            if te.path.as_deref() != Some(path) {
+                                te.path = Some(path.to_string());
+                                te.buf = note.title.clone();
+                            }
+                            let resp = ui.add(
+                                TextEdit::singleline(&mut te.buf)
+                                    .id(Id::new(("note_title", pane_idx)))
+                                    .frame(false)
+                                    .font(FontId::proportional(font_size * 2.25))
+                                    .hint_text("Untitled")
+                                    .desired_width(width),
+                            );
+                            if resp.lost_focus() {
+                                commit_title = true;
+                            }
+                            if commit_title {
+                                let t = te.buf.trim().replace('\n', " ");
+                                if !t.is_empty() && t != note.title {
+                                    note.title = t;
+                                }
+                                te.buf = note.title.clone();
+                            }
+                            self.title_edit[pane_idx] = te;
+                            // Tag pills.
+                            if !note.tags.is_empty() {
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+                                    for tag in &note.tags {
+                                        egui::Frame::new()
+                                            .fill(pal.surface_bg)
+                                            .stroke(Stroke::new(1.0_f32, pal.hairline))
+                                            .corner_radius(CornerRadius::same(7))
+                                            .inner_margin(egui::Margin::symmetric(8, 3))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(format!("# {tag}"))
+                                                        .size(font_size - 3.5)
+                                                        .color(pal.text_secondary),
+                                                );
+                                            });
+                                    }
+                                });
+                            }
+                            ui.add_space(10.0);
+                            let (line, _) =
+                                ui.allocate_exact_size(vec2(width, 1.0), egui::Sense::hover());
+                            ui.painter()
+                                .rect_filled(line, CornerRadius::ZERO, pal.hairline);
+                            ui.add_space(14.0);
                         }
 
                         match note.kind {
@@ -331,13 +354,6 @@ impl NotesApp {
         ui.add_space(2.0);
         let mut clicked: Option<String> = None;
         ui.horizontal_wrapped(|ui| {
-            if self.settings.show_word_count {
-                ui.label(
-                    RichText::new(format!("{} words", note.word_count()))
-                        .small()
-                        .color(pal.text_secondary),
-                );
-            }
             let outgoing = storage::outgoing_links(note, &self.vault);
             if !outgoing.is_empty() {
                 ui.label(RichText::new("Links:").small().color(pal.text_secondary));
